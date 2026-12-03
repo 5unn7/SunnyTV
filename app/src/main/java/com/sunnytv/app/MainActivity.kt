@@ -153,6 +153,7 @@ class MainActivity : ComponentActivity() {
     // --- Show in Android Auto -------------------------------------------------
 
     private var autoMarked by mutableStateOf(false)
+    private var hasCrashLog by mutableStateOf(false)
     private var autoTried by mutableStateOf(false)
     private var adbPaired by mutableStateOf(false)
     private var autoBusy by mutableStateOf<String?>(null)
@@ -233,6 +234,7 @@ class MainActivity : ComponentActivity() {
         usageAccess = ForegroundWatcher.hasAccess(this)
         dndAccess = getSystemService(NotificationManager::class.java).isNotificationPolicyAccessGranted
         autoMarked = PlayInstall.isMarked(this)
+        hasCrashLog = CrashLog.has(this)
         autoTried = prefs.getBoolean("auto_tried", false)
         adbPaired = PairingService.isPaired(this)
         // Came back from granting access mid-cast: apply the mute now.
@@ -720,6 +722,13 @@ class MainActivity : ComponentActivity() {
             }
 
             SettingsGroup("Help") {
+                if (hasCrashLog) {
+                    SettingsRow(R.drawable.ic_ms_bug_report, "Send error report", onClick = { CrashLog.share(this@MainActivity) }) {
+                        TextButton(onClick = { CrashLog.clear(this@MainActivity); hasCrashLog = false }) {
+                            Text("Clear", color = Brand.Muted)
+                        }
+                    }
+                }
                 SettingsRow(R.drawable.ic_ms_open_in_new, "Open Android Auto settings", onClick = ::openAndroidAutoSettings) {
                     Icon(painterResource(R.drawable.ic_ms_chevron_right), null, tint = Brand.Muted, modifier = Modifier.padding(end = 8.dp))
                 }

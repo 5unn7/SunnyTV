@@ -6,6 +6,11 @@ import android.os.Build
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 
 class SunnyApp : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        CrashLog.install(this)
+    }
+
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(base)
         // The built-in ADB pairing uses the platform's Conscrypt, which hides the TLS
