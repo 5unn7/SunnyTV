@@ -127,7 +127,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleShare(intent)
+        if (intent.getBooleanExtra(EXTRA_START_AUTO, false) && prefs.getBoolean("notice_ok", false)) startCasting()
     }
 
     override fun onDestroy() {

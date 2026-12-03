@@ -2,6 +2,7 @@ package com.sunnytv.app.auto
 
 import android.content.Intent
 import androidx.car.app.AppManager
+import androidx.car.app.versioning.CarAppApiLevels
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
 import androidx.car.app.SurfaceCallback
@@ -72,6 +73,10 @@ class MirrorScreen(carContext: CarContext) : Screen(carContext) {
         }
 
         val builder = NavigationTemplate.Builder().setActionStrip(strip.build())
+        // The pan button lets the driver scroll a web page on the car screen.
+        if (playing && !CarPlayer.isVideo && carContext.carAppApiLevel >= CarAppApiLevels.LEVEL_2) {
+            builder.setMapActionStrip(ActionStrip.Builder().addAction(Action.PAN).build())
+        }
         if (!playing && !ProjectionHolder.isCapturing) {
             // Shown over the empty surface until the phone starts sharing.
             builder.setNavigationInfo(
