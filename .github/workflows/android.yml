@@ -1,0 +1,28 @@
+name: Android build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      # ubuntu-latest ships the Android SDK with ANDROID_HOME set and licenses accepted
+      - name: Build debug APK
+        run: gradle assembleDebug --stacktrace
+      - name: Lint
+        run: gradle lintDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sunnytv-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
