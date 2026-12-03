@@ -24,6 +24,13 @@ object CrashLog {
         f.writeText((old + entry).takeLast(MAX_BYTES))
     }
 
+    /** A plain note, for steps that fail without a crash (for example the car screen helper). */
+    fun note(ctx: Context, message: String) = record(ctx, NoteException(message))
+
+    private class NoteException(message: String) : Exception(message) {
+        override fun fillInStackTrace(): Throwable = this
+    }
+
     fun has(ctx: Context) = file(ctx).let { it.exists() && it.length() > 0 }
 
     fun clear(ctx: Context) { file(ctx).delete() }

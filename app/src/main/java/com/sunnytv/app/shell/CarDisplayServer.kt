@@ -48,6 +48,7 @@ object CarDisplayServer {
     const val BACK = 7
     const val RELEASE = 8
     const val QUIT = 9
+    const val STATUS = 10
 
     // DisplayManager flags, some of them hidden.
     private const val PUBLIC = 1
@@ -58,6 +59,16 @@ object CarDisplayServer {
     private const val ALWAYS_UNLOCKED = 1 shl 12
     private const val TOUCH_FEEDBACK_DISABLED = 1 shl 13
 
+    const val LOG = "/data/local/tmp/sunnytv-car.log"
+
+    private fun log(msg: String) {
+        runCatching {
+            val f = java.io.File(LOG)
+            if (f.length() > 64 * 1024) f.writeText("")
+            f.appendText("${java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())} $msg\n")
+        }
+    }
+
     private lateinit var main: Handler
     private lateinit var dm: DisplayManager
     private var display: VirtualDisplay? = null
@@ -65,22 +76,25 @@ object CarDisplayServer {
     @JvmStatic
     fun main(args: Array<String>) {
         try {
+            log("start, Android ${Build.VERSION.SDK_INT}")
             Looper.prepareMainLooper()
             main = Handler(Looper.getMainLooper())
             dm = displayManager(shellContext())
             val server = object : Binder() {
                 override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
                     return try { handle(code, data, reply); true } catch (t: Throwable) {
+                        log("call $code failed: ${t.stackTraceToString()}")
                         reply?.writeException(if (t is Exception) t else RuntimeException(t)); true
                     }
                 }
             }
             // One helper at a time.
-            lock = runCatching { android.net.LocalServerSocket("sunnytv_car_helper") }.getOrNull() ?: exitProcess(0)
+            lock = runCatching { android.net.LocalServerSocket("sunnytv_car_helper") }.getOrNull()
+                ?: run { log("already running"); exitProcess(0) }
             connect(server)
             Looper.loop()
         } catch (t: Throwable) {
-            System.err.println("SunnyTV car display: $t")
+            log("fatal: ${t.stackTraceToString()}")
             exitProcess(1)
         }
     }
@@ -93,8 +107,9 @@ object CarDisplayServer {
      * Wireless debugging is only needed once per phone restart.
      */
     private fun connect(server: Binder) {
-        val app = runCatching { handOver(server) }.getOrNull()
+        val app = runCatching { handOver(server) }.onFailure { log("hand over failed: ${it.stackTraceToString()}") }.getOrNull()
         if (app == null) { main.postDelayed({ connect(server) }, 15_000); return }
+        log("connected to SunnyTV")
         app.linkToDeath({
             main.post {
                 display?.release(); display = null
@@ -110,37 +125,40 @@ object CarDisplayServer {
                 val w = data.readInt(); val h = data.readInt(); val dpi = data.readInt()
                 val id = onMain {
                     display?.release()
+                    surface = s; width = w; height = h; density = dpi
                     display = createDisplay(s, w, h, dpi)
-                    display!!.display.displayId
+                    val d = display!!.display
+                    log("display ${d.displayId} ${w}x$h@$dpi flags=$usedFlags state=${d.state}")
+                    keepAwake()
+                    d.displayId
                 }
                 reply?.writeNoException(); reply?.writeInt(id)
             }
             RESIZE -> {
                 val w = data.readInt(); val h = data.readInt(); val dpi = data.readInt()
-                onMain { display?.resize(w, h, dpi) }
+                onMain { width = w; height = h; density = dpi; display?.resize(w, h, dpi) }
                 reply?.writeNoException()
             }
             SET_SURFACE -> {
                 val s = if (data.readInt() != 0) Surface.CREATOR.createFromParcel(data) else null
-                onMain { display?.surface = s }
+                onMain { surface = s; display?.surface = s; if (s != null) wake() }
                 reply?.writeNoException()
             }
             LAUNCH -> {
                 val component = data.readString() ?: ""
-                val id = display?.display?.displayId ?: -1
-                val ok = id >= 0 && component.matches(Regex("[\\w.]+/[\\w.$]+")) && run {
-                    val p = ProcessBuilder("am", "start", "--display", id.toString(),
-                        "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER",
-                        "-f", "0x10200000", "-n", component).redirectErrorStream(true).start()
-                    val out = p.inputStream.bufferedReader().readText()
-                    p.waitFor(10, TimeUnit.SECONDS)
-                    !out.contains("Error")
-                }
-                reply?.writeNoException(); reply?.writeInt(if (ok) 1 else 0)
+                lastComponent = component
+                val err = launch(component)
+                reply?.writeNoException(); reply?.writeInt(if (err == null) 1 else 0); reply?.writeString(err)
+            }
+            STATUS -> {
+                val d = display?.display
+                reply?.writeNoException(); reply?.writeInt(d?.displayId ?: -1)
+                reply?.writeString("display=${d?.displayId} state=${d?.state} flags=$usedFlags")
             }
             TAP -> {
                 val x = data.readFloat(); val y = data.readFloat()
                 val id = display?.display?.displayId ?: return reply?.writeNoException() ?: Unit
+                wake()
                 val t = SystemClock.uptimeMillis()
                 inject(touch(t, t, MotionEvent.ACTION_DOWN, x, y), id)
                 inject(touch(t, t + 50, MotionEvent.ACTION_UP, x, y), id)
@@ -164,7 +182,7 @@ object CarDisplayServer {
                 reply?.writeNoException()
             }
             RELEASE -> {
-                onMain { display?.release(); display = null }
+                onMain { display?.release(); display = null; lastComponent = null }
                 reply?.writeNoException()
             }
             QUIT -> {
@@ -185,18 +203,112 @@ object CarDisplayServer {
         return (result ?: Result.failure(IllegalStateException("timeout"))).getOrThrow()
     }
 
+    private var surface: Surface? = null
+    private var width = 0
+    private var height = 0
+    private var density = 160
+    private var usedFlags = 0
+    private var lastComponent: String? = null
+
     private fun createDisplay(s: Surface, w: Int, h: Int, dpi: Int): VirtualDisplay {
         val base = PUBLIC or OWN_CONTENT_ONLY or SUPPORTS_TOUCH
         // Android 13+: its own display group that never locks, so the phone's lock
         // screen and sleep don't stop what plays on the car.
-        if (Build.VERSION.SDK_INT >= 33) {
-            runCatching {
-                return dm.createVirtualDisplay("SunnyTV-Car", w, h, dpi, s,
-                    base or TRUSTED or OWN_DISPLAY_GROUP or ALWAYS_UNLOCKED or TOUCH_FEEDBACK_DISABLED)!!
+        val tries = buildList {
+            if (Build.VERSION.SDK_INT >= 33) add(base or TRUSTED or OWN_DISPLAY_GROUP or ALWAYS_UNLOCKED or TOUCH_FEEDBACK_DISABLED)
+            if (Build.VERSION.SDK_INT >= 33) add(base or TRUSTED or OWN_DISPLAY_GROUP or ALWAYS_UNLOCKED)
+            add(base or TRUSTED)
+            add(base)
+        }
+        var last: Throwable? = null
+        for (flags in tries) {
+            try {
+                val d = dm.createVirtualDisplay("SunnyTV-Car", w, h, dpi, s, flags)
+                if (d != null) { usedFlags = flags; return d }
+            } catch (t: Throwable) { last = t; log("flags $flags refused: $t") }
+        }
+        throw last ?: IllegalStateException("no display")
+    }
+
+    /** Starts [component] on the car display. Returns an error, or null when it started. */
+    private fun launch(component: String): String? {
+        val id = display?.display?.displayId ?: return "no car display"
+        if (!component.matches(Regex("[\\w.]+/[\\w.$]+"))) return "bad app name"
+        wake()
+        val p = ProcessBuilder("am", "start", "--display", id.toString(), "--windowingMode", "1",
+            "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER",
+            "-f", "0x10200000", "-n", component).redirectErrorStream(true).start()
+        val out = p.inputStream.bufferedReader().readText()
+        p.waitFor(10, TimeUnit.SECONDS)
+        log("am start $component on $id: ${out.trim()}")
+        return if (out.contains("Error") || out.contains("Exception")) out.trim() else null
+    }
+
+    // --- Keeping the car display awake -----------------------------------------
+    //
+    // The car display has its own power group, so the phone's power button leaves it
+    // on. It still has its own screen timeout, though, so it gets a steady stream of
+    // "user activity", and is woken by display id where Android allows it (16+).
+
+    private val power: Any? by lazy {
+        runCatching {
+            val sm = Class.forName("android.os.ServiceManager").getMethod("getService", String::class.java)
+                .invoke(null, "power") as IBinder
+            Class.forName("android.os.IPowerManager\$Stub").getMethod("asInterface", IBinder::class.java).invoke(null, sm)
+        }.onFailure { log("power service: $it") }.getOrNull()
+    }
+
+    private var heartbeat: Runnable? = null
+
+    private fun keepAwake() {
+        wake()
+        if (heartbeat != null) return
+        val beat = object : Runnable {
+            override fun run() {
+                val d = display?.display
+                if (d != null) {
+                    userActivity(d.displayId)
+                    if (d.state == android.view.Display.STATE_OFF) {
+                        log("car display went to sleep")
+                        if (!wake()) rebuild()
+                    }
+                }
+                main.postDelayed(this, 4_000)
             }
         }
-        runCatching { return dm.createVirtualDisplay("SunnyTV-Car", w, h, dpi, s, base or TRUSTED)!! }
-        return dm.createVirtualDisplay("SunnyTV-Car", w, h, dpi, s, base)!!
+        heartbeat = beat
+        main.post(beat)
+    }
+
+    private fun userActivity(displayId: Int) {
+        val pm = power ?: return
+        runCatching {
+            pm.javaClass.getMethod("userActivity", Int::class.javaPrimitiveType, Long::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+                .invoke(pm, displayId, SystemClock.uptimeMillis(), 0, 0)
+        }
+    }
+
+    /** Wakes only the car display. False where Android has no way to do that. */
+    private fun wake(): Boolean {
+        val pm = power ?: return false
+        val id = display?.display?.displayId ?: return false
+        return runCatching {
+            pm.javaClass.getMethod("wakeUpWithDisplayId", Long::class.javaPrimitiveType, Int::class.javaPrimitiveType,
+                String::class.java, String::class.java, Int::class.javaPrimitiveType)
+                .invoke(pm, SystemClock.uptimeMillis(), 0, "sunnytv-car", SHELL, id)
+            true
+        }.getOrDefault(false)
+    }
+
+    /** Last resort before Android 16: a fresh car display (awake) with the app moved back onto it. */
+    private fun rebuild() {
+        val s = surface ?: return
+        val c = lastComponent
+        log("rebuilding car display")
+        display?.release()
+        display = runCatching { createDisplay(s, width, height, density) }.onFailure { log("rebuild: $it") }.getOrNull()
+        if (c != null && display != null) Thread { launch(c) }.start()
     }
 
     private fun touch(down: Long, t: Long, action: Int, x: Float, y: Float): MotionEvent =

@@ -96,10 +96,15 @@ class MainActivity : ComponentActivity() {
     /** The app open on its own car screen, if any. */
     private var appOnCar by mutableStateOf<String?>(null)
     private var appError by mutableStateOf<String?>(null)
+    private var carAppsReady by mutableStateOf(false)
+    private var carAppsPreparing by mutableStateOf(false)
 
     private val playerChanged: () -> Unit = {
         runOnUiThread {
             appOnCar = if (CarApps.active) CarApps.label else null
+            carAppsReady = CarApps.ready
+            carAppsPreparing = CarApps.preparing
+            hasCrashLog = CrashLog.has(this)
             appError = CarApps.failed
             nowPlaying = CarPlayer.nowPlaying
             playerPaused = CarPlayer.isPaused
@@ -179,7 +184,11 @@ class MainActivity : ComponentActivity() {
     private var adbPaired by mutableStateOf(false)
     private var autoBusy by mutableStateOf<String?>(null)
     private var autoError by mutableStateOf<String?>(null)
-    private val pairingChanged: () -> Unit = { runOnUiThread { adbPaired = PairingService.isPaired(this) } }
+    private val pairingChanged: () -> Unit = { runOnUiThread {
+        adbPaired = PairingService.isPaired(this)
+        pairingState = PairingService.state
+    } }
+    private var pairingState by mutableStateOf(PairingService.State.Idle)
 
     /**
      * Installs [apk] (or SunnyTV itself) so Android records it as from Play: over
@@ -259,6 +268,7 @@ class MainActivity : ComponentActivity() {
         hasCrashLog = CrashLog.has(this)
         autoTried = prefs.getBoolean("auto_tried", false)
         adbPaired = PairingService.isPaired(this)
+        if (adbPaired && Build.VERSION.SDK_INT >= 30) CarApps.prepare(this)
         // Came back from granting access mid-cast: apply the mute now.
         if (casting && muting) AutoMirrorService.setMute(this, true)
         rotateAccess = Landscape.canApply(this)
@@ -556,7 +566,7 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun AppsSheet(onDone: () -> Unit) {
-        val linked = adbPaired && Build.VERSION.SDK_INT >= 30
+        val linked = carAppsReady
         var apps by remember { mutableStateOf<List<CarApp>?>(null) }
         LaunchedEffect(linked) {
             if (linked) thread(name = "sunny-apps") { val a = loadApps(); runOnUiThread { apps = a } }
@@ -565,17 +575,7 @@ class MainActivity : ComponentActivity() {
             Text("Open on car", style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(16.dp))
             if (!linked) {
-                Text(if (Build.VERSION.SDK_INT >= 30) "Pair Wireless debugging once. Apps then run on their own car screen, full size, even with your phone locked."
-                     else "Needs Android 11 or newer.",
-                    color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
-                if (Build.VERSION.SDK_INT >= 30) {
-                    Spacer(Modifier.height(16.dp))
-                    Button(
-                        onClick = { onDone(); startPairing() },
-                        modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Brand.Sun, contentColor = Brand.Ground),
-                    ) { Text("Pair now") }
-                }
+                CarAppsSetup()
                 return@Column
             }
             val list = apps
@@ -598,6 +598,83 @@ class MainActivity : ComponentActivity() {
                         Text(a.label, style = MaterialTheme.typography.bodyLarge)
                     }
                 }
+            }
+        }
+    }
+
+    /**
+     * One-time setup for apps on the car screen, as two clear steps with their status:
+     * pair Wireless debugging, then start the car screen helper.
+     */
+    @Composable
+    private fun CarAppsSetup() {
+        if (Build.VERSION.SDK_INT < 30) {
+            Text("Needs Android 11 or newer", color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
+            return
+        }
+        SetupStep(1, "Pair Wireless debugging", done = adbPaired,
+            note = when {
+                adbPaired -> "Paired"
+                pairingState == PairingService.State.Waiting -> "Tap Pair device with pairing code, then type the code in the SunnyTV notification"
+                pairingState == PairingService.State.Failed -> "That code didn't work. Try again"
+                else -> "Opens Wireless debugging. Turn it on, tap Pair device with pairing code, then type the code in the SunnyTV notification"
+            },
+            action = if (adbPaired) null else ("Pair" to { startPairing() }))
+        Spacer(Modifier.height(12.dp))
+        SetupStep(2, "Start the car screen", done = carAppsReady,
+            note = when {
+                carAppsReady -> "Ready"
+                carAppsPreparing -> "Starting"
+                !adbPaired -> null
+                else -> "Wireless debugging must be on for this step. After that it stays ready until the phone restarts"
+            },
+            action = if (!adbPaired || carAppsReady || carAppsPreparing) null else ("Start" to { CarApps.prepare(this@MainActivity) }),
+            busy = carAppsPreparing)
+        appError?.let {
+            Spacer(Modifier.height(12.dp))
+            Text(it, color = Brand.Sun, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+
+    @Composable
+    private fun SetupStep(n: Int, title: String, done: Boolean, note: String?, action: Pair<String, () -> Unit>?, busy: Boolean = false) {
+        Row(
+            Modifier.fillMaxWidth().background(Brand.Surface, RoundedCornerShape(16.dp))
+                .border(1.dp, Brand.Line, RoundedCornerShape(16.dp)).padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier.size(28.dp).background(if (done) Brand.Go else Brand.Raised, CircleShape)
+                    .border(1.dp, if (done) Brand.Go else Brand.Line, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (done) Icon(painterResource(R.drawable.ic_ms_check), null, tint = Brand.Ground, modifier = Modifier.size(18.dp))
+                else Text("$n", color = Brand.Ink, style = MaterialTheme.typography.labelMedium)
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.bodyLarge)
+                note?.let { Text(it, color = Brand.Muted, style = MaterialTheme.typography.bodySmall) }
+            }
+            if (busy) CircularProgressIndicator(Modifier.size(22.dp), color = Brand.Sun, strokeWidth = 2.dp)
+            action?.let { (label, onClick) ->
+                Spacer(Modifier.width(8.dp))
+                Button(
+                    onClick = onClick, shape = RoundedCornerShape(12.dp), modifier = Modifier.height(40.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Brand.Sun, contentColor = Brand.Ground),
+                ) { Text(label) }
+            }
+        }
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    private fun SetupSheet(onDone: () -> Unit) {
+        ModalBottomSheet(onDismissRequest = onDone, containerColor = Brand.Raised) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
+                Text("Apps on the car screen", style = MaterialTheme.typography.titleLarge)
+                Spacer(Modifier.height(16.dp))
+                CarAppsSetup()
             }
         }
     }
@@ -845,6 +922,8 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun SettingsScreen(onBack: () -> Unit, onHelp: () -> Unit) {
+        var showSetup by remember { mutableStateOf(false) }
+        if (showSetup) SetupSheet { showSetup = false }
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp).padding(top = 36.dp, bottom = 28.dp),
@@ -858,6 +937,18 @@ class MainActivity : ComponentActivity() {
             Spacer(Modifier.height(20.dp))
 
             SettingsGroup("Android Auto") {
+                SettingsRow(R.drawable.ic_ms_apps, "Apps on the car screen",
+                    sub = when {
+                        carAppsReady -> "Ready"
+                        carAppsPreparing -> "Starting"
+                        adbPaired -> "Paired, not started"
+                        else -> "Not set up"
+                    }, onClick = { showSetup = true }) {
+                    if (carAppsReady) Icon(painterResource(R.drawable.ic_ms_check), null, tint = Brand.Go,
+                        modifier = Modifier.padding(end = 8.dp))
+                    else Icon(painterResource(R.drawable.ic_ms_chevron_right), null, tint = Brand.Muted,
+                        modifier = Modifier.padding(end = 8.dp))
+                }
                 SettingsRow(R.drawable.ic_ms_cast, "Show in Android Auto",
                     sub = if (autoMarked) "Ready" else "Not visible yet", onClick = onHelp) {
                     if (autoMarked) Icon(painterResource(R.drawable.ic_ms_check), null, tint = Brand.Go,

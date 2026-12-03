@@ -33,6 +33,8 @@ class PairingService : Service() {
             if (ok) {
                 getSharedPreferences("sunnytv", MODE_PRIVATE).edit().putBoolean("adb_paired", true).apply()
                 state = State.Paired
+                // Start the car screen helper now, while Wireless debugging is on.
+                com.sunnytv.app.auto.CarApps.prepare(this)
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 nm().notify(ID_DONE, note("Paired. Go back to SunnyTV.", ongoing = false))
                 stopSelf()
