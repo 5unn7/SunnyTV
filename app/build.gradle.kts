@@ -16,8 +16,8 @@ android {
         applicationId = "com.sunnytv.app"
         minSdk = 29          // Android 10: needed for audio playback capture
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.5.0"
+        versionCode = 10
+        versionName = "0.5.1"
     }
 
     buildTypes {
