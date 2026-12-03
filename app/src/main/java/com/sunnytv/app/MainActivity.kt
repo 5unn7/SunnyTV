@@ -16,8 +16,11 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,15 +28,20 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sunnytv.app.auto.AutoMirrorService
@@ -52,6 +60,11 @@ class MainActivity : ComponentActivity() {
 
     private var casting by mutableStateOf(false)
     private var usageAccess by mutableStateOf(false)
+    /** Optional: mute notifications with Do Not Disturb during whole-screen casting. */
+    private var muteWanted by mutableStateOf(false)
+    private var dndAccess by mutableStateOf(false)
+    private val muting get() = muteWanted && dndAccess
+    private var muteBannerDismissed by mutableStateOf(false)
     private var wholeScreen by mutableStateOf(false)
     private var update by mutableStateOf<Updater.Release?>(null)
     private var updating by mutableStateOf(false)
@@ -59,7 +72,7 @@ class MainActivity : ComponentActivity() {
     private var playerPaused by mutableStateOf(false)
     private var carConnected by mutableStateOf(false)
     private var fill by mutableStateOf(true)
-    private var tab by mutableStateOf("play")
+    private var isVideoPlaying by mutableStateOf(false)
 
     private val playerChanged: () -> Unit = {
         runOnUiThread {
@@ -67,6 +80,7 @@ class MainActivity : ComponentActivity() {
             playerPaused = CarPlayer.isPaused
             carConnected = CarPlayer.hasCar
             fill = CarPlayer.fill
+            isVideoPlaying = CarPlayer.isVideo
         }
     }
 
@@ -84,7 +98,8 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) { res ->
         if (res.resultCode == Activity.RESULT_OK && res.data != null) {
-            AutoMirrorService.start(this, res.resultCode, res.data!!, wholeScreen || !canShareOneApp)
+            val whole = wholeScreen || !canShareOneApp
+            AutoMirrorService.start(this, res.resultCode, res.data!!, whole, whole && muting)
             casting = true
         }
     }
@@ -92,6 +107,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         wholeScreen = prefs.getBoolean("whole_screen", false)
+        muteWanted = prefs.getBoolean("mute_notifications", false)
         CarPlayer.init(this)
         CarPlayer.listeners.add(playerChanged)
         handleShare(intent)
@@ -144,7 +160,6 @@ class MainActivity : ComponentActivity() {
             else @Suppress("DEPRECATION") i.getParcelableExtra(Intent.EXTRA_STREAM)
         val link = i.getStringExtra(Intent.EXTRA_TEXT)?.let { Regex("https?://\\S+").find(it)?.value }
         val uri = stream ?: link?.let(Uri::parse) ?: return
-        tab = "play"
         CarPlayer.play(this, uri)
     }
 
@@ -153,6 +168,19 @@ class MainActivity : ComponentActivity() {
         playerChanged()
         casting = AutoMirrorService.running && ProjectionHolder.isCapturing
         usageAccess = ForegroundWatcher.hasAccess(this)
+        dndAccess = getSystemService(NotificationManager::class.java).isNotificationPolicyAccessGranted
+        // Came back from granting access mid-cast: apply the mute now.
+        if (casting && muting) AutoMirrorService.setMute(this, true)
+    }
+
+    private fun setMute(on: Boolean) {
+        muteWanted = on
+        prefs.edit().putBoolean("mute_notifications", on).apply()
+        if (on && !dndAccess) {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+        } else if (casting) {
+            AutoMirrorService.setMute(this, on)
+        }
     }
 
     private fun startCasting() {
@@ -162,11 +190,6 @@ class MainActivity : ComponentActivity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
         val whole = wholeScreen || !canShareOneApp
-        if (whole && !getSystemService(NotificationManager::class.java).isNotificationPolicyAccessGranted) {
-            // Needed once so Do Not Disturb can keep notifications off the car screen.
-            startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
-            return
-        }
         val mpm = getSystemService(MediaProjectionManager::class.java)
         val i = if (Build.VERSION.SDK_INT >= 34) mpm.createScreenCaptureIntent(
             if (whole) MediaProjectionConfig.createConfigForDefaultDisplay()
@@ -189,137 +212,333 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun Notice(onOk: () -> Unit) {
-        Column(Modifier.fillMaxSize().padding(24.dp).padding(top = 48.dp)) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 24.dp).padding(top = 48.dp, bottom = 28.dp)) {
             Wordmark()
-            Spacer(Modifier.weight(1f))
-            Text("Watch only when parked.", style = MaterialTheme.typography.headlineMedium)
-            Spacer(Modifier.height(32.dp))
-            PrimaryButton("Continue", onOk)
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Hero() }
+            Text("Your phone,\non the big screen.", style = MaterialTheme.typography.headlineLarge)
+            Spacer(Modifier.height(10.dp))
+            Text("Watch only when parked.", color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.height(28.dp))
+            PrimaryButton("Get started", onOk)
+        }
+    }
+
+    /** Intro showcase: the car screen lights up with a sunrise while the phone casts. */
+    @Composable
+    private fun Hero() {
+        val rise = remember { Animatable(0f) }
+        LaunchedEffect(Unit) { rise.animateTo(1f, tween(1400, easing = FastOutSlowInEasing)) }
+        val t = rise.value
+        Box(Modifier.fillMaxWidth().aspectRatio(1f), contentAlignment = Alignment.Center) {
+            // Ambient glow
+            Box(Modifier.fillMaxSize().alpha(t).background(
+                Brush.radialGradient(listOf(Brand.Sun.copy(alpha = 0.30f), Color.Transparent))))
+            // Car screen
+            Box(
+                Modifier.fillMaxWidth().aspectRatio(16f / 9.5f)
+                    .background(Color.Black, RoundedCornerShape(22.dp))
+                    .border(1.dp, Brand.Line, RoundedCornerShape(22.dp))
+                    .padding(6.dp)
+                    .background(Brush.verticalGradient(listOf(Color(0xFF141113), Color(0xFF2E1B0F))),
+                        RoundedCornerShape(16.dp)),
+            ) {
+                // Sun rising from the horizon
+                Box(Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp)).drawBehind {
+                    val c = Offset(size.width / 2, size.height * 1.02f)
+                    drawRect(Brush.radialGradient(
+                        0f to Brand.Sun, 0.30f to Brand.Sun.copy(alpha = 0.6f), 1f to Color.Transparent,
+                        center = c, radius = size.height * 0.95f * t + 1f,
+                    ))
+                })
+                Text("Now playing", color = Brand.Sun, style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.align(Alignment.TopStart).padding(12.dp)
+                        .background(Brand.Sun.copy(alpha = 0.16f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 4.dp))
+                Box(
+                    Modifier.align(Alignment.Center).size(56.dp)
+                        .background(Color.Black.copy(alpha = 0.35f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) { Icon(painterResource(R.drawable.ic_ms_play_arrow), null, tint = Brand.Ink, modifier = Modifier.size(32.dp)) }
+            }
+            // Phone
+            Box(
+                Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 8.dp)
+                    .size(width = 64.dp, height = 116.dp)
+                    .background(Brand.Surface, RoundedCornerShape(16.dp))
+                    .border(1.5.dp, Brand.Line, RoundedCornerShape(16.dp)),
+                contentAlignment = Alignment.Center,
+            ) { Icon(painterResource(R.drawable.ic_ms_cast_connected), null, tint = Brand.Sun, modifier = Modifier.size(28.dp)) }
         }
     }
 
     @Composable
     private fun Home(onHelp: () -> Unit) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 24.dp).padding(top = 40.dp, bottom = 28.dp)) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 20.dp).padding(top = 40.dp, bottom = 24.dp)) {
             update?.let { r ->
                 UpdateBanner(r)
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(16.dp))
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Wordmark()
                 Spacer(Modifier.weight(1f))
                 OutlinedButton(
-                    onClick = onHelp, shape = CircleShape, modifier = Modifier.size(44.dp),
+                    onClick = onHelp, shape = CircleShape, modifier = Modifier.size(40.dp),
                     contentPadding = PaddingValues(0.dp), border = BorderStroke(1.dp, Brand.Line),
-                ) { Text("?", color = Brand.Ink, fontSize = 18.sp) }
+                ) { Icon(painterResource(R.drawable.ic_ms_help), "Help", tint = Brand.Ink, modifier = Modifier.size(22.dp)) }
             }
-
-            Spacer(Modifier.height(24.dp))
-            Segmented(left = "Play", right = "Mirror", rightSelected = tab == "mirror") { m ->
-                tab = if (m) "mirror" else "play"
+            Spacer(Modifier.height(16.dp))
+            when {
+                casting -> Live(mirroring = true)
+                nowPlaying != null -> Live(mirroring = false)
+                else -> Idle(onHelp)
             }
-            if (tab == "play") PlayTab() else MirrorTab()
         }
     }
 
+    /** Lit car screen: sunrise when connected, dim when not. */
     @Composable
-    private fun ColumnScope.PlayTab() {
-        var link by remember { mutableStateOf("") }
-        val playing = nowPlaying
-        Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.Center) {
-            if (playing != null) {
-                Text(playing, style = MaterialTheme.typography.headlineSmall)
-                Spacer(Modifier.height(6.dp))
-                Text(if (carConnected) "Playing on your car" else "Open SunnyTV on the car screen",
+    private fun CarScreen(lit: Boolean, icon: Int, modifier: Modifier = Modifier) {
+        val glow = remember { Animatable(0f) }
+        LaunchedEffect(lit) { glow.animateTo(if (lit) 1f else 0f, tween(1200, easing = FastOutSlowInEasing)) }
+        val t = glow.value
+        Box(
+            modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                .background(Color.Black, RoundedCornerShape(20.dp))
+                .border(1.dp, Brand.Line, RoundedCornerShape(20.dp))
+                .padding(5.dp)
+                .clip(RoundedCornerShape(15.dp))
+                .background(Brush.verticalGradient(listOf(Color(0xFF141113), Color(0xFF2E1B0F)))),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(Modifier.fillMaxSize().drawBehind {
+                if (t <= 0f) return@drawBehind
+                drawRect(Brush.radialGradient(
+                    0f to Brand.Sun, 0.30f to Brand.Sun.copy(alpha = 0.6f), 1f to Color.Transparent,
+                    center = Offset(size.width / 2, size.height * 1.02f), radius = size.height * 0.95f * t + 1f,
+                ))
+            })
+            Icon(painterResource(icon), null, modifier = Modifier.size(34.dp),
+                tint = if (lit) Brand.Ink.copy(alpha = 0.9f) else Brand.Muted)
+        }
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    private fun ColumnScope.Idle(onHelp: () -> Unit) {
+        var showPlay by remember { mutableStateOf(false) }
+        // Car status: the hero of the screen.
+        Column(
+            Modifier.weight(1f).fillMaxWidth()
+                .clip(RoundedCornerShape(28.dp))
+                .background(Brand.Surface)
+                .drawBehind {
+                    if (carConnected) drawRect(Brush.radialGradient(
+                        listOf(Brand.Sun.copy(alpha = 0.22f), Color.Transparent),
+                        center = Offset(size.width / 2, 0f), radius = size.width))
+                }
+                .border(1.dp, Brand.Line, RoundedCornerShape(28.dp))
+                .padding(20.dp),
+        ) {
+            CarScreen(lit = carConnected, icon = if (carConnected) R.drawable.ic_ms_cast else R.drawable.ic_ms_link_off)
+            Spacer(Modifier.weight(1f))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(8.dp).background(if (carConnected) Brand.Go else Brand.Line, CircleShape))
+                Spacer(Modifier.width(8.dp))
+                Text(if (carConnected) "Car connected" else "No car connected",
                     color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.height(28.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedButton(
-                        onClick = { CarPlayer.togglePause() }, modifier = Modifier.weight(1f).height(56.dp),
-                        shape = RoundedCornerShape(28.dp), border = BorderStroke(1.dp, Brand.Line),
-                    ) { Text(if (playerPaused) "Play" else "Pause", color = Brand.Ink) }
-                    Button(
-                        onClick = { CarPlayer.stop() }, modifier = Modifier.weight(1f).height(56.dp),
-                        shape = RoundedCornerShape(28.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Brand.Ink, contentColor = Brand.Ground),
-                    ) { Text("Stop", style = MaterialTheme.typography.labelLarge) }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(if (carConnected) "Ready to cast" else "Connect your phone to the car",
+                style = MaterialTheme.typography.headlineSmall)
+            if (!carConnected) {
+                TextButton(onClick = onHelp, contentPadding = PaddingValues(0.dp)) {
+                    Text("Set up Android Auto", color = Brand.Sun)
+                    Spacer(Modifier.width(4.dp))
+                    Icon(painterResource(R.drawable.ic_ms_arrow_forward), null, tint = Brand.Sun, modifier = Modifier.size(18.dp))
                 }
-                Spacer(Modifier.height(12.dp))
-                Segmented(left = "Fill screen", right = "Fit video", rightSelected = !fill) { fit ->
-                    if (fit == fill) CarPlayer.toggleFill()
-                }
-            } else {
-                Text("Play on car", style = MaterialTheme.typography.headlineSmall)
-                Spacer(Modifier.height(6.dp))
-                Text("Keeps playing while you use your phone", color = Brand.Muted,
-                    style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.height(24.dp))
-                OutlinedTextField(
-                    value = link, onValueChange = { link = it.trim() }, singleLine = true,
-                    placeholder = { Text("Paste a link") }, shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth(),
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        Button(
+            onClick = { startCasting() }, modifier = Modifier.fillMaxWidth().height(60.dp),
+            shape = RoundedCornerShape(30.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Brand.Sun, contentColor = Brand.Ground),
+        ) {
+            Icon(painterResource(R.drawable.ic_ms_cast), null, modifier = Modifier.size(24.dp))
+            Spacer(Modifier.width(10.dp))
+            Text("Mirror to car", style = MaterialTheme.typography.labelLarge.copy(fontSize = 17.sp))
+        }
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = { showPlay = true }, modifier = Modifier.fillMaxWidth().height(56.dp),
+            shape = RoundedCornerShape(28.dp), border = BorderStroke(1.dp, Brand.Line),
+        ) {
+            Icon(painterResource(R.drawable.ic_ms_play_circle), null, tint = Brand.Ink, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(10.dp))
+            Text("Play a video or link", color = Brand.Ink, style = MaterialTheme.typography.labelLarge)
+        }
+        if (canShareOneApp) {
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(painterResource(R.drawable.ic_ms_lock), null, tint = Brand.Muted, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(10.dp))
+                Text("Share one app only", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                Switch(
+                    checked = !wholeScreen,
+                    onCheckedChange = { one ->
+                        wholeScreen = !one
+                        prefs.edit().putBoolean("whole_screen", !one).apply()
+                    },
+                    colors = switchColors(),
                 )
-                Spacer(Modifier.height(12.dp))
-                PrimaryButton("Play", onClick = {
-                    val url = if (link.startsWith("http")) link else "https://$link"
-                    if (link.isNotEmpty()) CarPlayer.play(this@MainActivity, Uri.parse(url))
-                })
-                Spacer(Modifier.height(12.dp))
-                OutlinedButton(
-                    onClick = { pickVideo.launch(arrayOf("video/*")) },
-                    modifier = Modifier.fillMaxWidth().height(56.dp),
-                    shape = RoundedCornerShape(28.dp), border = BorderStroke(1.dp, Brand.Line),
-                ) { Text("Choose a video", color = Brand.Ink, style = MaterialTheme.typography.labelLarge) }
+            }
+        }
+        if (!usageAccess) {
+            TextButton(
+                onClick = { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Allow Usage access to keep chats private", color = Brand.Sun) }
+        }
+
+        if (showPlay) {
+            ModalBottomSheet(onDismissRequest = { showPlay = false }, containerColor = Brand.Raised) {
+                PlaySheet(onDone = { showPlay = false })
             }
         }
     }
 
     @Composable
-    private fun ColumnScope.MirrorTab() {
+    private fun PlaySheet(onDone: () -> Unit) {
+        var link by remember { mutableStateOf("") }
+        val play = {
+            if (link.isNotEmpty()) {
+                val url = if (link.startsWith("http")) link else "https://$link"
+                CarPlayer.play(this@MainActivity, Uri.parse(url))
+                onDone()
+            }
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
+            Text("Play on car", style = MaterialTheme.typography.titleLarge)
+            Spacer(Modifier.height(16.dp))
+            OutlinedTextField(
+                value = link, onValueChange = { link = it.trim() }, singleLine = true,
+                placeholder = { Text("Paste a link") }, shape = RoundedCornerShape(16.dp),
+                leadingIcon = { Icon(painterResource(R.drawable.ic_ms_link), null, tint = Brand.Muted) },
+                trailingIcon = {
+                    IconButton(onClick = play, enabled = link.isNotEmpty()) {
+                        Icon(painterResource(R.drawable.ic_ms_play_arrow), "Play", tint = if (link.isNotEmpty()) Brand.Sun else Brand.Muted)
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(12.dp))
+            Button(
+                onClick = { onDone(); pickVideo.launch(arrayOf("video/*")) },
+                modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Brand.Line, contentColor = Brand.Ink),
+            ) {
+                Icon(painterResource(R.drawable.ic_ms_video_library), null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(10.dp))
+                Text("Choose from phone", modifier = Modifier.weight(1f))
+                Icon(painterResource(R.drawable.ic_ms_chevron_right), null, tint = Brand.Muted, modifier = Modifier.size(20.dp))
+            }
+        }
+    }
+
+    /** One live view for mirroring and for the built-in player. */
+    @Composable
+    private fun ColumnScope.Live(mirroring: Boolean) {
+        val whole = wholeScreen || !canShareOneApp
+        val pulse = remember { Animatable(0.35f) }
+        LaunchedEffect(Unit) {
+            while (true) { pulse.animateTo(1f, tween(800)); pulse.animateTo(0.35f, tween(800)) }
+        }
+        Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(8.dp).alpha(pulse.value).background(Brand.Sun, CircleShape))
+            Spacer(Modifier.width(8.dp))
+            Text(if (mirroring) "Mirroring" else if (carConnected) "Playing on car" else "Open SunnyTV on the car screen",
+                color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
+        }
         Column(
             Modifier.weight(1f).fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            if (casting) {
-                Box(Modifier.size(72.dp).background(Brand.Sun.copy(alpha = 0.14f), CircleShape),
-                    contentAlignment = Alignment.Center) {
-                    Box(Modifier.size(14.dp).background(Brand.Sun, CircleShape))
-                }
-                Spacer(Modifier.height(16.dp))
-                Text("Casting", style = MaterialTheme.typography.headlineSmall)
-                Spacer(Modifier.height(6.dp))
-                Text(if (wholeScreen || !canShareOneApp) "Notifications are silenced"
-                     else "Notifications stay on your phone",
-                    color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
-            } else {
-                Button(
-                    onClick = { startCasting() }, shape = CircleShape,
-                    modifier = Modifier.size(152.dp).semantics { contentDescription = "Cast to car" },
-                    colors = ButtonDefaults.buttonColors(containerColor = Brand.Sun, contentColor = Brand.Ground),
-                ) { CastGlyph() }
-                Spacer(Modifier.height(20.dp))
-                Text("Cast to car", style = MaterialTheme.typography.headlineSmall)
+            Icon(painterResource(if (mirroring) R.drawable.ic_ms_cast_connected else R.drawable.ic_ms_smart_display),
+                null, tint = Brand.Sun, modifier = Modifier.size(56.dp))
+            Spacer(Modifier.height(14.dp))
+            Text(if (mirroring) "Mirroring your phone" else nowPlaying.orEmpty(),
+                style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(6.dp))
+            Text(when {
+                    !mirroring -> "Use any app. It keeps playing."
+                    !whole -> "Notifications stay on your phone"
+                    muting -> "Notifications are muted"
+                    else -> "Notifications can show on the car"
+                }, color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
+            if (mirroring && whole && !muting && !muteBannerDismissed) {
+                Spacer(Modifier.height(24.dp))
+                MuteBanner()
             }
         }
-
-        if (casting) {
-            PrimaryButton("Stop", ::stopCasting, light = true)
-        } else {
-            if (canShareOneApp) {
-                Segmented(
-                    left = "One app", right = "Whole screen", rightSelected = wholeScreen,
-                ) { whole ->
-                    wholeScreen = whole
-                    prefs.edit().putBoolean("whole_screen", whole).apply()
+        if (!mirroring) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                OutlinedButton(
+                    onClick = { CarPlayer.togglePause() }, modifier = Modifier.size(56.dp),
+                    shape = CircleShape, contentPadding = PaddingValues(0.dp), border = BorderStroke(1.dp, Brand.Line),
+                ) {
+                    Icon(painterResource(if (playerPaused) R.drawable.ic_ms_play_arrow else R.drawable.ic_ms_pause),
+                        if (playerPaused) "Play" else "Pause", tint = Brand.Ink, modifier = Modifier.size(26.dp))
                 }
-                Spacer(Modifier.height(12.dp))
+                if (isVideoPlaying) {
+                    Spacer(Modifier.width(12.dp))
+                    OutlinedButton(
+                        onClick = { CarPlayer.toggleFill() }, modifier = Modifier.height(56.dp),
+                        shape = RoundedCornerShape(28.dp), border = BorderStroke(1.dp, Brand.Line),
+                    ) {
+                        Icon(painterResource(if (fill) R.drawable.ic_ms_fit_screen else R.drawable.ic_ms_fullscreen),
+                            null, tint = Brand.Ink, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (fill) "Fit" else "Fill", color = Brand.Ink)
+                    }
+                }
             }
-            if (!usageAccess) {
-                TextButton(
-                    onClick = { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Allow Usage access to keep chats private", color = Brand.Sun) }
+            Spacer(Modifier.height(16.dp))
+        }
+        Button(
+            onClick = { if (mirroring) stopCasting() else CarPlayer.stop() },
+            modifier = Modifier.fillMaxWidth().height(56.dp), shape = RoundedCornerShape(28.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Brand.Ink, contentColor = Brand.Ground),
+        ) {
+            Icon(painterResource(R.drawable.ic_ms_stop), null, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Stop", style = MaterialTheme.typography.labelLarge)
+        }
+    }
+
+    @Composable
+    private fun switchColors() = SwitchDefaults.colors(
+        checkedThumbColor = Brand.Ground, checkedTrackColor = Brand.Sun,
+        uncheckedThumbColor = Brand.Muted, uncheckedTrackColor = Brand.Raised,
+        uncheckedBorderColor = Brand.Line,
+    )
+
+    @Composable
+    private fun MuteBanner() {
+        Row(
+            Modifier.fillMaxWidth().background(Brand.Raised, RoundedCornerShape(16.dp))
+                .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Keep notifications off the car", style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f))
+            Button(
+                onClick = { setMute(true) },
+                shape = RoundedCornerShape(12.dp), modifier = Modifier.height(40.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Brand.Sun, contentColor = Brand.Ground),
+            ) { Text("Mute") }
+            IconButton(onClick = { muteBannerDismissed = true }) {
+                Icon(painterResource(R.drawable.ic_ms_close), "Dismiss", tint = Brand.Muted, modifier = Modifier.size(20.dp))
             }
         }
     }
@@ -352,8 +571,8 @@ class MainActivity : ComponentActivity() {
         )
         Column(Modifier.fillMaxSize().padding(horizontal = 24.dp).padding(top = 36.dp, bottom = 28.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onBack, modifier = Modifier.offset(x = (-12).dp)) {
-                    Text("Back", color = Brand.Ink)
+                IconButton(onClick = onBack, modifier = Modifier.offset(x = (-12).dp)) {
+                    Icon(painterResource(R.drawable.ic_ms_arrow_back), "Back", tint = Brand.Ink)
                 }
             }
             Text("Set up Android Auto", style = MaterialTheme.typography.headlineSmall)
@@ -410,23 +629,6 @@ class MainActivity : ComponentActivity() {
                         contentColor = if (on) Brand.Ground else Brand.Muted),
                     elevation = null,
                 ) { Text(label, style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp)) }
-            }
-        }
-    }
-
-    /** Cast glyph: screen corner with signal arcs. */
-    @Composable
-    private fun CastGlyph() {
-        Canvas(Modifier.size(56.dp)) {
-            val w = size.width
-            val stroke = Stroke(width = w * 0.075f)
-            val c = Brand.Ground
-            drawRoundRect(c, topLeft = Offset(w * 0.12f, w * 0.18f), size = Size(w * 0.76f, w * 0.58f),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.08f), style = stroke)
-            listOf(0.12f, 0.26f, 0.40f).forEach { r ->
-                drawArc(c, startAngle = 270f, sweepAngle = 90f, useCenter = false,
-                    topLeft = Offset(w * 0.12f - w * r, w * 0.88f - w * r), size = Size(w * r * 2, w * r * 2),
-                    style = stroke)
             }
         }
     }

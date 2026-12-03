@@ -19,6 +19,7 @@ object Brand {
     val Ink = Color(0xFFF4F4F2)
     val Muted = Color(0xFF8C8C93)
     val Sun = Color(0xFFFF8A3D)
+    val Go = Color(0xFF30A46C)
 }
 
 private val colors = darkColorScheme(
