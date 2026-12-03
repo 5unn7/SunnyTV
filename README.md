@@ -12,6 +12,29 @@ Plan: see the "SunnyTV: Car Cast & Mirror App Feasibility and Launch Plan" doc.
   `SurfaceView` (letterboxed for wide screens) and plays PCM audio with `AudioTrack`.
 - Free tier: 15-minute sessions and a watermark. Pro (stub in `ProStatus.kt`): no limit, 1080p.
 
+## Android Auto (developer mode, sideloaded)
+SunnyTV can also mirror the phone straight onto the Android Auto screen. Google Play does not allow this,
+so it works only with a sideloaded APK and Android Auto developer settings:
+
+1. Install the SunnyTV APK on the phone (allow installs from your browser or file manager).
+2. Open Android Auto settings on the phone, tap **Version** 10 times, and confirm to turn on developer mode.
+3. In the top-right menu open **Developer settings** and turn on **Unknown sources**.
+4. Connect to the car (or the Desktop Head Unit emulator). SunnyTV appears in the Android Auto app bar.
+5. Open SunnyTV on the phone, tap **Mirror to Android Auto**, and accept the screen-capture prompt.
+
+How it works: `auto/SunnyCarAppService` uses the Car App Library navigation template, the only template that
+gives an app the full car surface. `auto/ProjectionHolder` points a mirrored `VirtualDisplay` of the phone at
+that surface, so there is no encoding and almost no lag. Phone audio plays through the car as usual.
+Touch on the car screen is not passed to the phone yet.
+
+### Privacy
+- **One app (default, Android 14+):** the system picker shares a single app, so notifications and the status bar never reach the car. If that app is covered or closed, the car screen pauses.
+- **Whole screen:** Do Not Disturb (alarms only) turns on while casting and is restored on stop. Needs Do Not Disturb access once.
+- **Chats never cast:** with Usage access allowed, SunnyTV watches which app is on top. A chat app (WhatsApp, Messages, Telegram, Signal and others, plus any SMS app) pauses the car screen with a privacy card until you leave it. See `privacy/`.
+
+Test without a car: Android's Desktop Head Unit (DHU) from the SDK Manager ("Android Auto Desktop Head Unit
+Emulator") shows the Android Auto screen on your computer with the phone plugged in over USB.
+
 ## Build
 Open in Android Studio (Ladybug or newer) and run, or `gradle wrapper && ./gradlew assembleDebug`.
 Needs JDK 17+ and Android SDK 35.
