@@ -1,3 +1,5 @@
+@file:SuppressLint("PrivateApi", "DiscouragedPrivateApi", "BlockedPrivateApi", "SoonBlockedPrivateApi", "NewApi")
+
 package com.sunnytv.app.shell
 
 import android.annotation.SuppressLint
@@ -32,7 +34,7 @@ import kotlin.system.exitProcess
  * It talks to the SunnyTV app through a binder handed over once at start, and exits
  * when the app goes away.
  */
-@SuppressLint("PrivateApi", "DiscouragedPrivateApi", "BlockedPrivateApi")
+@SuppressLint("PrivateApi", "DiscouragedPrivateApi", "BlockedPrivateApi", "SoonBlockedPrivateApi", "NewApi")
 object CarDisplayServer {
     const val AUTHORITY = "com.sunnytv.app.bridge"
     const val SHELL = "com.android.shell"
