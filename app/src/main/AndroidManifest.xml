@@ -15,6 +15,9 @@
         tools:ignore="ProtectedPermissions" />
     <!-- Privacy: Do Not Disturb while casting the whole screen -->
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <!-- Turn the phone sideways while mirroring so the car screen is filled -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
     <!-- Updates for sideloaded builds -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />

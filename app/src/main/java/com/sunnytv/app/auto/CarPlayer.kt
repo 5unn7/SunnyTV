@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.app.Presentation
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.net.Uri
@@ -11,7 +13,10 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
+import android.util.DisplayMetrics
+import android.view.Display
 import android.view.Surface
+import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebChromeClient
@@ -55,10 +60,20 @@ object CarPlayer {
     @Volatile var isPaused = false
         private set
 
-    /** Fill crops the edges to use the whole car screen; Fit shows the full frame. */
+    /** Fill crops the edges to use the whole car screen; Fit shows the full frame. Video and mirroring share it. */
     @Volatile var fill = true
         private set
     private var videoView: PlayerView? = null
+
+    // Mirroring: the phone picture lands in a TextureView, scaled to fit or fill the car.
+    private var mirrorWanted = false
+    private var mirrorSink: ((Surface?, Int, Int, Int) -> Unit)? = null
+    private var mirrorView: TextureView? = null
+    private var mirrorSurface: Surface? = null
+    private var srcW = 0
+    private var srcH = 0
+    private var srcDpi = 160
+    private var rotationWatch: DisplayManager.DisplayListener? = null
     val isVideo: Boolean get() = player != null
 
     val listeners = mutableSetOf<() -> Unit>()
@@ -77,7 +92,108 @@ object CarPlayer {
         val d = display
         if (d != null) { d.resize(w, h, densityDpi); d.surface = s }
         else if (nowPlaying != null) pending?.let { show(it) }
-        else card?.let { showCard(it.first, it.second) }
+        else if (card != null) card?.let { showCard(it.first, it.second) }
+        else if (mirrorWanted) mirrorSink?.let { showMirror(it) }
+    }
+
+    /**
+     * Shows the phone's picture on the car. [sink] receives the surface to capture
+     * into, with the phone's current size, and again whenever the phone rotates.
+     */
+    fun showMirror(sink: (Surface?, Int, Int, Int) -> Unit) = onMain {
+        mirrorSink = sink
+        mirrorWanted = true
+        card = null
+        if (nowPlaying != null || mirrorView != null) return@onMain
+        val p = presentationOnCar() ?: return@onMain
+        val root = FrameLayout(p.context).apply { setBackgroundColor(Color.BLACK) }
+        val tv = TextureView(p.context)
+        tv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            private var own: Surface? = null
+            override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                if (mirrorView !== tv) return
+                readSource()
+                st.setDefaultBufferSize(srcW, srcH)
+                val s = Surface(st).also { own = it; mirrorSurface = it }
+                layoutMirror()
+                sink(s, srcW, srcH, srcDpi)
+            }
+            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) = layoutMirror()
+            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                // A newer mirror view may already own the capture; only let go of our own.
+                if (mirrorView === tv || mirrorView == null) sink(null, 0, 0, 0)
+                if (mirrorSurface === own) mirrorSurface = null
+                own?.release(); own = null
+                return true
+            }
+            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+        }
+        root.addView(tv, ViewGroup.LayoutParams(-1, -1))
+        mirrorView = tv
+        p.setContentView(root)
+        p.show()
+        edgeToEdge(p)
+        watchRotation()
+    }
+
+    /** Mirroring ended. */
+    fun hideMirror() = onMain {
+        mirrorWanted = false
+        mirrorSink = null
+        card = null
+        if (nowPlaying == null) tearDownDisplay()
+    }
+
+    /** The phone's screen size right now, in its current orientation. */
+    private fun readSource() {
+        val ctx = app ?: return
+        val d = ctx.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY) ?: return
+        val m = DisplayMetrics()
+        @Suppress("DEPRECATION") d.getRealMetrics(m)
+        srcW = m.widthPixels; srcH = m.heightPixels; srcDpi = m.densityDpi
+    }
+
+    /** Follows the phone turning sideways so the car picture turns with it. */
+    private fun watchRotation() {
+        if (rotationWatch != null) return
+        val dm = app?.getSystemService(DisplayManager::class.java) ?: return
+        val l = object : DisplayManager.DisplayListener {
+            override fun onDisplayChanged(id: Int) {
+                if (id != Display.DEFAULT_DISPLAY) return
+                val ow = srcW; val oh = srcH
+                readSource()
+                if (ow == srcW && oh == srcH) return
+                val tv = mirrorView ?: return
+                val s = mirrorSurface ?: return
+                tv.surfaceTexture?.setDefaultBufferSize(srcW, srcH)
+                layoutMirror()
+                mirrorSink?.invoke(s, srcW, srcH, srcDpi)
+            }
+            override fun onDisplayAdded(id: Int) {}
+            override fun onDisplayRemoved(id: Int) {}
+        }
+        dm.registerDisplayListener(l, main)
+        rotationWatch = l
+    }
+
+    private fun unwatchRotation() {
+        rotationWatch?.let { app?.getSystemService(DisplayManager::class.java)?.unregisterDisplayListener(it) }
+        rotationWatch = null
+    }
+
+    /**
+     * Scales the phone picture onto the car. Fill zooms a sideways phone until the car
+     * screen has no black bars; an upright phone always fits, since filling would crop
+     * away most of it.
+     */
+    private fun layoutMirror() {
+        val tv = mirrorView ?: return
+        val vw = tv.width.toFloat(); val vh = tv.height.toFloat()
+        if (vw <= 0f || vh <= 0f || srcW <= 0 || srcH <= 0) return
+        val cw = srcW.toFloat(); val ch = srcH.toFloat()
+        val crop = fill && srcW > srcH
+        val scale = if (crop) maxOf(vw / cw, vh / ch) else minOf(vw / cw, vh / ch)
+        tv.setTransform(Matrix().apply { setScale(cw * scale / vw, ch * scale / vh, vw / 2f, vh / 2f) })
     }
 
     /** A calm full-screen card, for example while a chat app is open on the phone. */
@@ -145,6 +261,7 @@ object CarPlayer {
     fun toggleFill() = onMain {
         fill = !fill
         videoView?.resizeMode = if (fill) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+        layoutMirror()
         notifyListeners()
     }
 
@@ -226,6 +343,8 @@ object CarPlayer {
     private fun releaseContent() {
         player?.release(); player = null
         videoView = null
+        mirrorView = null
+        unwatchRotation()
         web?.destroy(); web = null
     }
 

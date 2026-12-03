@@ -24,6 +24,11 @@ class AutoMirrorService : Service() {
 
     private var watcher: ForegroundWatcher? = null
     private var savedFilter: Int? = null
+    private var wholeScreen = true
+    private var topIsChat = false
+    private var sharedVisible = true
+
+    private fun evaluate() = ProjectionHolder.setPaused(topIsChat && (wholeScreen || sharedVisible))
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -42,7 +47,9 @@ class AutoMirrorService : Service() {
         val data: Intent = if (Build.VERSION.SDK_INT >= 33)
             intent.getParcelableExtra(EXTRA_DATA, Intent::class.java)!!
         else @Suppress("DEPRECATION") intent.getParcelableExtra(EXTRA_DATA)!!
-        val wholeScreen = intent.getBooleanExtra(EXTRA_WHOLE_SCREEN, false)
+        wholeScreen = intent.getBooleanExtra(EXTRA_WHOLE_SCREEN, false)
+        topIsChat = false
+        sharedVisible = true
         val mute = intent.getBooleanExtra(EXTRA_MUTE, false)
 
         val mpm = getSystemService(MediaProjectionManager::class.java)
@@ -53,17 +60,23 @@ class AutoMirrorService : Service() {
 
             // Android 14+: the shared app was covered or closed on the phone.
             override fun onCapturedContentVisibilityChanged(isVisible: Boolean) {
-                if (!wholeScreen) ProjectionHolder.setPaused(!isVisible)
+                sharedVisible = isVisible
+                evaluate()
             }
         }, null)
         ProjectionHolder.setProjection(projection)
+        Landscape.apply(this)
 
         if (mute) silenceNotifications()
 
+        // Whole screen: any chat app on top pauses the car. One app: only that app is
+        // ever captured, so the car keeps playing while you use other apps, and pauses
+        // only if the shared app itself is a chat app.
         val chats = MessagingApps(this)
         watcher?.stop()
         watcher = ForegroundWatcher(this) { top ->
-            ProjectionHolder.setPaused(chats.isMessaging(top))
+            topIsChat = chats.isMessaging(top)
+            evaluate()
         }.also { it.start() }
         return START_NOT_STICKY
     }
@@ -104,6 +117,7 @@ class AutoMirrorService : Service() {
     override fun onDestroy() {
         watcher?.stop()
         restoreNotifications()
+        Landscape.restore(this)
         ProjectionHolder.setProjection(null)
         running = false
         super.onDestroy()
