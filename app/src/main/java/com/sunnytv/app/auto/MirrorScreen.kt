@@ -9,7 +9,9 @@ import androidx.car.app.SurfaceCallback
 import androidx.car.app.SurfaceContainer
 import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
-import androidx.car.app.model.CarColor
+import androidx.car.app.model.CarIcon
+import androidx.core.graphics.drawable.IconCompat
+import com.sunnytv.app.R
 import androidx.car.app.model.Template
 import androidx.car.app.navigation.model.NavigationTemplate
 import androidx.car.app.navigation.model.MessageInfo
@@ -24,22 +26,25 @@ import com.sunnytv.app.MainActivity
  */
 class MirrorScreen(carContext: CarContext) : Screen(carContext) {
 
-    private val refresh: () -> Unit = { invalidate() }
+    private val refresh: () -> Unit = { safe { invalidate() } }
+
+    /** Car callbacks must never throw: Android Auto ends the app with "unexpected error". */
+    private fun safe(block: () -> Unit) {
+        try { block() } catch (t: Throwable) { com.sunnytv.app.CrashLog.record(carContext, t) }
+    }
 
     private val surfaceCallback = object : SurfaceCallback {
-        override fun onSurfaceAvailable(container: SurfaceContainer) {
+        override fun onSurfaceAvailable(container: SurfaceContainer) = safe {
             ProjectionHolder.attachSurface(container.surface, container.width, container.height, container.dpi)
         }
-        override fun onSurfaceDestroyed(container: SurfaceContainer) {
-            ProjectionHolder.detachSurface()
-        }
-        override fun onClick(x: Float, y: Float) { CarPlayer.tap(x, y) }
-        override fun onScroll(distanceX: Float, distanceY: Float) { CarPlayer.scroll(distanceX, distanceY) }
+        override fun onSurfaceDestroyed(container: SurfaceContainer) = safe { ProjectionHolder.detachSurface() }
+        override fun onClick(x: Float, y: Float) = safe { CarPlayer.tap(x, y) }
+        override fun onScroll(distanceX: Float, distanceY: Float) = safe { CarPlayer.scroll(distanceX, distanceY) }
     }
 
     init {
         lifecycle.addObserver(object : DefaultLifecycleObserver {
-            override fun onCreate(owner: LifecycleOwner) {
+            override fun onCreate(owner: LifecycleOwner) = safe {
                 CarPlayer.init(carContext)
                 ProjectionHolder.listeners.add(refresh)
                 CarPlayer.listeners.add(refresh)
@@ -53,23 +58,42 @@ class MirrorScreen(carContext: CarContext) : Screen(carContext) {
         })
     }
 
-    override fun onGetTemplate(): Template {
+    override fun onGetTemplate(): Template = try {
+        buildTemplate()
+    } catch (t: Throwable) {
+        // Never let a template error take down the car screen: log it and show the basics.
+        com.sunnytv.app.CrashLog.record(carContext, t)
+        NavigationTemplate.Builder()
+            .setActionStrip(ActionStrip.Builder().addAction(
+                Action.Builder().setTitle("Start").setOnClickListener { openPhoneApp() }.build()).build())
+            .build()
+    }
+
+    private fun icon(res: Int) = CarIcon.Builder(IconCompat.createWithResource(carContext, res)).build()
+
+    private fun iconAction(res: Int, onClick: () -> Unit) =
+        Action.Builder().setIcon(icon(res)).setOnClickListener(onClick).build()
+
+    /*
+     * Navigation template rules: at most 4 actions in the strip, at most one of them with
+     * a title, and no background colors. Breaking one makes Android Auto show
+     * "unexpected error", so the strip uses icons with a single titled action at most.
+     */
+    private fun buildTemplate(): Template {
         val strip = ActionStrip.Builder()
         val playing = CarPlayer.nowPlaying != null
         if (playing) {
-            strip.addAction(Action.Builder().setTitle(if (CarPlayer.isPaused) "Play" else "Pause")
-                .setOnClickListener { CarPlayer.togglePause() }.build())
-            if (CarPlayer.isVideo) strip.addAction(Action.Builder().setTitle(if (CarPlayer.fill) "Fit" else "Fill")
-                .setOnClickListener { CarPlayer.toggleFill() }.build())
-            strip.addAction(Action.Builder().setTitle("Stop")
-                .setOnClickListener { CarPlayer.stop() }.build())
+            strip.addAction(iconAction(if (CarPlayer.isPaused) R.drawable.ic_ms_play_arrow else R.drawable.ic_ms_pause) {
+                CarPlayer.togglePause()
+            })
+            if (CarPlayer.isVideo) strip.addAction(iconAction(if (CarPlayer.fill) R.drawable.ic_ms_fit_screen else R.drawable.ic_ms_fullscreen) {
+                CarPlayer.toggleFill()
+            })
+            strip.addAction(iconAction(R.drawable.ic_ms_stop) { CarPlayer.stop() })
         } else if (ProjectionHolder.isCapturing) {
-            strip.addAction(Action.Builder().setTitle("Stop")
-                .setOnClickListener { AutoMirrorService.stop(carContext) }.build())
+            strip.addAction(iconAction(R.drawable.ic_ms_stop) { AutoMirrorService.stop(carContext) })
         } else {
-            strip.addAction(Action.Builder().setTitle("Start")
-                .setBackgroundColor(CarColor.PRIMARY)
-                .setOnClickListener { openPhoneApp() }.build())
+            strip.addAction(Action.Builder().setTitle("Start").setOnClickListener { openPhoneApp() }.build())
         }
 
         val builder = NavigationTemplate.Builder().setActionStrip(strip.build())
@@ -79,9 +103,7 @@ class MirrorScreen(carContext: CarContext) : Screen(carContext) {
         }
         if (!playing && !ProjectionHolder.isCapturing) {
             // Shown over the empty surface until the phone starts sharing.
-            builder.setNavigationInfo(
-                MessageInfo.Builder("Start on your phone").build()
-            )
+            builder.setNavigationInfo(MessageInfo.Builder("Start on your phone").build())
         }
         return builder.build()
     }
