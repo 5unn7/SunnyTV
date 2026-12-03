@@ -16,8 +16,11 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,9 +28,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -204,12 +211,62 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun Notice(onOk: () -> Unit) {
-        Column(Modifier.fillMaxSize().padding(24.dp).padding(top = 48.dp)) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 24.dp).padding(top = 48.dp, bottom = 28.dp)) {
             Wordmark()
-            Spacer(Modifier.weight(1f))
-            Text("Watch only when parked.", style = MaterialTheme.typography.headlineMedium)
-            Spacer(Modifier.height(32.dp))
-            PrimaryButton("Continue", onOk)
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Hero() }
+            Text("Your phone,\non the big screen.", style = MaterialTheme.typography.headlineLarge)
+            Spacer(Modifier.height(10.dp))
+            Text("Watch only when parked.", color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.height(28.dp))
+            PrimaryButton("Get started", onOk)
+        }
+    }
+
+    /** Intro showcase: the car screen lights up with a sunrise while the phone casts. */
+    @Composable
+    private fun Hero() {
+        val rise = remember { Animatable(0f) }
+        LaunchedEffect(Unit) { rise.animateTo(1f, tween(1400, easing = FastOutSlowInEasing)) }
+        val t = rise.value
+        Box(Modifier.fillMaxWidth().aspectRatio(1f), contentAlignment = Alignment.Center) {
+            // Ambient glow
+            Box(Modifier.fillMaxSize().alpha(t).background(
+                Brush.radialGradient(listOf(Brand.Sun.copy(alpha = 0.30f), Color.Transparent))))
+            // Car screen
+            Box(
+                Modifier.fillMaxWidth().aspectRatio(16f / 9.5f)
+                    .background(Color.Black, RoundedCornerShape(22.dp))
+                    .border(1.dp, Brand.Line, RoundedCornerShape(22.dp))
+                    .padding(6.dp)
+                    .background(Brush.verticalGradient(listOf(Color(0xFF141113), Color(0xFF2E1B0F))),
+                        RoundedCornerShape(16.dp)),
+            ) {
+                // Sun rising from the horizon
+                Box(Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp)).drawBehind {
+                    val c = Offset(size.width / 2, size.height * 1.02f)
+                    drawRect(Brush.radialGradient(
+                        0f to Brand.Sun, 0.30f to Brand.Sun.copy(alpha = 0.6f), 1f to Color.Transparent,
+                        center = c, radius = size.height * 0.95f * t + 1f,
+                    ))
+                })
+                Text("Now playing", color = Brand.Sun, style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.align(Alignment.TopStart).padding(12.dp)
+                        .background(Brand.Sun.copy(alpha = 0.16f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 4.dp))
+                Box(
+                    Modifier.align(Alignment.Center).size(56.dp)
+                        .background(Color.Black.copy(alpha = 0.35f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) { Icon(painterResource(R.drawable.ic_ms_play_arrow), null, tint = Brand.Ink, modifier = Modifier.size(32.dp)) }
+            }
+            // Phone
+            Box(
+                Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 8.dp)
+                    .size(width = 64.dp, height = 116.dp)
+                    .background(Brand.Surface, RoundedCornerShape(16.dp))
+                    .border(1.5.dp, Brand.Line, RoundedCornerShape(16.dp)),
+                contentAlignment = Alignment.Center,
+            ) { Icon(painterResource(R.drawable.ic_ms_cast_connected), null, tint = Brand.Sun, modifier = Modifier.size(28.dp)) }
         }
     }
 
@@ -226,7 +283,7 @@ class MainActivity : ComponentActivity() {
                 OutlinedButton(
                     onClick = onHelp, shape = CircleShape, modifier = Modifier.size(44.dp),
                     contentPadding = PaddingValues(0.dp), border = BorderStroke(1.dp, Brand.Line),
-                ) { Text("?", color = Brand.Ink, fontSize = 18.sp) }
+                ) { Icon(painterResource(R.drawable.ic_ms_help), "Help", tint = Brand.Ink, modifier = Modifier.size(22.dp)) }
             }
 
             Spacer(Modifier.height(24.dp))
@@ -319,7 +376,7 @@ class MainActivity : ComponentActivity() {
                     onClick = { startCasting() }, shape = CircleShape,
                     modifier = Modifier.size(152.dp).semantics { contentDescription = "Cast to car" },
                     colors = ButtonDefaults.buttonColors(containerColor = Brand.Sun, contentColor = Brand.Ground),
-                ) { CastGlyph() }
+                ) { Icon(painterResource(R.drawable.ic_ms_cast), null, modifier = Modifier.size(56.dp)) }
                 Spacer(Modifier.height(20.dp))
                 Text("Cast to car", style = MaterialTheme.typography.headlineSmall)
             }
@@ -379,10 +436,9 @@ class MainActivity : ComponentActivity() {
                 shape = RoundedCornerShape(12.dp), modifier = Modifier.height(40.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Brand.Sun, contentColor = Brand.Ground),
             ) { Text("Mute") }
-            TextButton(
-                onClick = { muteBannerDismissed = true },
-                modifier = Modifier.semantics { contentDescription = "Dismiss" },
-            ) { Text("✕", color = Brand.Muted) }
+            IconButton(onClick = { muteBannerDismissed = true }) {
+                Icon(painterResource(R.drawable.ic_ms_close), "Dismiss", tint = Brand.Muted, modifier = Modifier.size(20.dp))
+            }
         }
     }
 
@@ -414,8 +470,8 @@ class MainActivity : ComponentActivity() {
         )
         Column(Modifier.fillMaxSize().padding(horizontal = 24.dp).padding(top = 36.dp, bottom = 28.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onBack, modifier = Modifier.offset(x = (-12).dp)) {
-                    Text("Back", color = Brand.Ink)
+                IconButton(onClick = onBack, modifier = Modifier.offset(x = (-12).dp)) {
+                    Icon(painterResource(R.drawable.ic_ms_arrow_back), "Back", tint = Brand.Ink)
                 }
             }
             Text("Set up Android Auto", style = MaterialTheme.typography.headlineSmall)
@@ -472,23 +528,6 @@ class MainActivity : ComponentActivity() {
                         contentColor = if (on) Brand.Ground else Brand.Muted),
                     elevation = null,
                 ) { Text(label, style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp)) }
-            }
-        }
-    }
-
-    /** Cast glyph: screen corner with signal arcs. */
-    @Composable
-    private fun CastGlyph() {
-        Canvas(Modifier.size(56.dp)) {
-            val w = size.width
-            val stroke = Stroke(width = w * 0.075f)
-            val c = Brand.Ground
-            drawRoundRect(c, topLeft = Offset(w * 0.12f, w * 0.18f), size = Size(w * 0.76f, w * 0.58f),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.08f), style = stroke)
-            listOf(0.12f, 0.26f, 0.40f).forEach { r ->
-                drawArc(c, startAngle = 270f, sweepAngle = 90f, useCenter = false,
-                    topLeft = Offset(w * 0.12f - w * r, w * 0.88f - w * r), size = Size(w * r * 2, w * r * 2),
-                    style = stroke)
             }
         }
     }
