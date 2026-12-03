@@ -33,7 +33,8 @@ class AutoMirrorService : Service() {
         val mpm = getSystemService(MediaProjectionManager::class.java)
         val projection = mpm.getMediaProjection(resultCode, data)
         projection.registerCallback(object : MediaProjection.Callback() {
-            override fun onStop() { stopSelf() }
+            // Only the live session may stop the service; an older, replaced one is ignored.
+            override fun onStop() { if (ProjectionHolder.isCurrent(projection)) stopSelf() }
         }, null)
         ProjectionHolder.setProjection(projection)
         return START_NOT_STICKY

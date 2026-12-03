@@ -30,10 +30,14 @@ object ProjectionHolder {
             display?.release(); display = null
             projection = null
         } else {
+            // A new capture replaces the old one: drop the display tied to the old token.
+            display?.release(); display = null
             projection = p
         }
         update()
     }
+
+    @Synchronized fun isCurrent(p: MediaProjection): Boolean = projection === p
 
     @Synchronized fun attachSurface(s: Surface?, w: Int, h: Int, densityDpi: Int) {
         surface = s; width = w; height = h; dpi = densityDpi
