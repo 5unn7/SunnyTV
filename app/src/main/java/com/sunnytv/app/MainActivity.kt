@@ -41,6 +41,8 @@ import com.sunnytv.app.auto.ProjectionHolder
 import com.sunnytv.app.privacy.ForegroundWatcher
 import com.sunnytv.app.ui.Brand
 import com.sunnytv.app.ui.SunnyTheme
+import com.sunnytv.app.update.Updater
+import kotlin.concurrent.thread
 
 /** Phone app: cast to Android Auto, with privacy on by default. */
 class MainActivity : ComponentActivity() {
@@ -50,6 +52,8 @@ class MainActivity : ComponentActivity() {
     private var casting by mutableStateOf(false)
     private var usageAccess by mutableStateOf(false)
     private var wholeScreen by mutableStateOf(false)
+    private var update by mutableStateOf<Updater.Release?>(null)
+    private var updating by mutableStateOf(false)
 
     /** Android 14+ can share a single app; older phones share the whole screen. */
     private val canShareOneApp = Build.VERSION.SDK_INT >= 34
@@ -83,6 +87,17 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (fromCar && prefs.getBoolean("notice_ok", false)) startCasting()
+
+        thread(name = "sunny-update") {
+            val r = Updater.check(BuildConfig.VERSION_NAME)
+            runOnUiThread { update = r }
+        }
+    }
+
+    private fun installUpdate(r: Updater.Release) {
+        if (Updater.needsInstallPermission(this)) { Updater.openInstallPermission(this); return }
+        updating = true
+        Updater.downloadAndInstall(this, r)
     }
 
     override fun onResume() {
@@ -108,7 +123,7 @@ class MainActivity : ComponentActivity() {
             if (whole) MediaProjectionConfig.createConfigForDefaultDisplay()
             else MediaProjectionConfig.createConfigForUserChoice()
         ) else mpm.createScreenCaptureIntent()
-        consent.launch(i)
+        runCatching { consent.launch(i) }
     }
 
     private fun stopCasting() {
@@ -137,6 +152,10 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Home(onHelp: () -> Unit) {
         Column(Modifier.fillMaxSize().padding(horizontal = 24.dp).padding(top = 40.dp, bottom = 28.dp)) {
+            update?.let { r ->
+                UpdateBanner(r)
+                Spacer(Modifier.height(20.dp))
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Wordmark()
                 Spacer(Modifier.weight(1f))
@@ -196,6 +215,23 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
+    private fun UpdateBanner(r: Updater.Release) {
+        Row(
+            Modifier.fillMaxWidth().background(Brand.Raised, RoundedCornerShape(16.dp))
+                .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Version ${r.version} is ready", style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f))
+            Button(
+                onClick = { installUpdate(r) }, enabled = !updating,
+                shape = RoundedCornerShape(12.dp), modifier = Modifier.height(40.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Brand.Sun, contentColor = Brand.Ground),
+            ) { Text(if (updating) "Downloading" else "Update") }
+        }
+    }
+
+    @Composable
     private fun Help(onBack: () -> Unit) {
         val steps = listOf(
             buildAnnotatedString { append("Open Android Auto settings") },
@@ -223,6 +259,9 @@ class MainActivity : ComponentActivity() {
             }
             Spacer(Modifier.weight(1f))
             PrimaryButton("Open Android Auto settings", ::openAndroidAutoSettings)
+            Spacer(Modifier.height(16.dp))
+            Text("Version ${BuildConfig.VERSION_NAME}", color = Brand.Muted,
+                style = MaterialTheme.typography.bodyMedium, modifier = Modifier.align(Alignment.CenterHorizontally))
         }
     }
 

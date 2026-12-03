@@ -1,0 +1,34 @@
+name: Release build
+
+# Pushing a tag like v0.2.0 builds the release APK and attaches it, unsigned,
+# to a draft GitHub release. The APK is then signed with the SunnyTV key and
+# the draft is published, which is what the in-app updater reads.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      - name: Build release APK
+        run: gradle assembleRelease --stacktrace
+      - name: Draft release with unsigned APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/release/app-release-unsigned.apk "sunnytv-${GITHUB_REF_NAME}-unsigned.apk"
+          gh release create "${GITHUB_REF_NAME}-build" --draft --target "${GITHUB_SHA}" \
+            --title "${GITHUB_REF_NAME} build" --notes "Unsigned build for ${GITHUB_REF_NAME}." \
+            "sunnytv-${GITHUB_REF_NAME}-unsigned.apk"
