@@ -5,6 +5,10 @@ plugins {
 }
 
 android {
+    lint {
+        textReport = true
+        textOutput = file("stdout")
+    }
     namespace = "com.sunnytv.app"
     compileSdk = 35
 
@@ -12,8 +16,8 @@ android {
         applicationId = "com.sunnytv.app"
         minSdk = 29          // Android 10: needed for audio playback capture
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.4.2"
+        versionCode = 9
+        versionName = "0.5.0"
     }
 
     buildTypes {

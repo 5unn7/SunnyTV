@@ -32,6 +32,11 @@
             <data android:scheme="content" android:mimeType="application/vnd.android.package-archive" />
         </intent>
         <package android:name="com.google.android.projection.gearhead" />
+        <!-- Apps that can be opened on the car screen -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.SENDTO" />
             <data android:scheme="smsto" />
@@ -101,6 +106,13 @@
         <meta-data
             android:name="androidx.car.app.minCarApiLevel"
             android:value="1" />
+        <!-- Shell-only bridge for the car screen helper; the provider checks the caller -->
+        <provider
+            android:name=".auto.BridgeProvider"
+            android:authorities="com.sunnytv.app.bridge"
+            android:exported="true"
+            tools:ignore="ExportedContentProvider" />
+
         <provider
             android:name=".install.ApkProvider"
             android:authorities="${applicationId}.apk"
