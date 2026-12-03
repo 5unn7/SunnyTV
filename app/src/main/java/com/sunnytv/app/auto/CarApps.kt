@@ -78,7 +78,7 @@ object CarApps {
             active = true
             AutoMirrorService.stop(ctx)
             CarPlayer.stop()
-            CarPlayer.yieldCar()
+            CarPlayer.showApps()
         }
         notifyListeners()
         work.execute {
@@ -96,13 +96,18 @@ object CarApps {
         work.execute {
             transact(CarDisplayServer.RELEASE)
             displayId = -1
-            main.post { CarPlayer.reclaimCar() }
+            main.post { CarPlayer.hideApps() }
         }
         notifyListeners()
     }
 
-    /** The car surface came or went while an app owns the car. */
-    fun onCarSurface(s: Surface?, w: Int, h: Int, densityDpi: Int) {
+    /**
+     * [CarPlayer] hands over the area the app gets on the car screen. Its density is
+     * set so apps lay out as on a phone turned sideways (about 400 dp tall): text is
+     * readable from the driver's seat and video players go full size.
+     */
+    fun onAppSurface(s: Surface?, w: Int, h: Int, carDpi: Int) {
+        val densityDpi = if (w > 0 && h > 0) (minOf(w, h) * 160 / 400).coerceIn(maxOf(carDpi, 120), 640) else carDpi
         surface = s; width = w; height = h; dpi = densityDpi
         if (!active) return
         work.execute {
@@ -118,6 +123,7 @@ object CarApps {
     }
 
     fun tap(x: Float, y: Float) = work.execute {
+        if (x < 0 || y < 0 || x > width || y > height) return@execute
         transact(CarDisplayServer.TAP) { it.writeFloat(x); it.writeFloat(y) }
     }
 
@@ -164,7 +170,7 @@ object CarApps {
     }
 
     private fun createDisplay() {
-        val s = surface ?: return // Waits for the car screen; onCarSurface creates it then.
+        val s = surface ?: return // Waits for the car screen; onAppSurface creates it then.
         val reply = transactForReply(CarDisplayServer.CREATE) {
             s.writeToParcel(it, 0); it.writeInt(width); it.writeInt(height); it.writeInt(dpi)
         } ?: return fail("Couldn't open the car screen")

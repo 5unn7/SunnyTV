@@ -549,19 +549,8 @@ class MainActivity : ComponentActivity() {
 
     /** Launchable apps, chat apps left out so they can never reach the car. */
     private fun loadApps(): List<CarApp> {
-        val pm = packageManager
-        val chats = MessagingApps(this)
-        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        @Suppress("DEPRECATION")
-        return pm.queryIntentActivities(launcher, 0)
-            .filter { it.activityInfo.packageName != packageName && !chats.isMessaging(it.activityInfo.packageName) }
-            .map {
-                val px = (40 * resources.displayMetrics.density).toInt()
-                CarApp(it.loadLabel(pm).toString(), "${it.activityInfo.packageName}/${it.activityInfo.name}",
-                    it.loadIcon(pm).toBitmap(px, px).asImageBitmap())
-            }
-            .distinctBy { it.component }
-            .sortedBy { it.label.lowercase() }
+        val px = (40 * resources.displayMetrics.density).toInt()
+        return com.sunnytv.app.auto.AppCatalog.load(this, px).map { CarApp(it.label, it.component, it.icon.asImageBitmap()) }
     }
 
     @Composable
