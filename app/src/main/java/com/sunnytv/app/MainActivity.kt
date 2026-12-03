@@ -17,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.sunnytv.app.auto.AutoMirrorService
 import com.sunnytv.app.net.Discovery
 import com.sunnytv.app.receiver.ReceiverActivity
 import com.sunnytv.app.sender.ScreenCaptureService
@@ -31,6 +32,8 @@ class MainActivity : ComponentActivity() {
 
     data class Car(val name: String, val host: String)
 
+    companion object { const val EXTRA_START_AUTO = "start_auto" }
+
     private val captureConsent = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { res ->
@@ -39,6 +42,24 @@ class MainActivity : ComponentActivity() {
             prefs.edit().putString("last_host", car.host).putInt("last_code", pendingCode).apply()
             ScreenCaptureService.start(this, res.resultCode, res.data!!, car.host, pendingCode)
         }
+    }
+
+    private val autoConsent = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (res.resultCode == Activity.RESULT_OK && res.data != null) {
+            AutoMirrorService.start(this, res.resultCode, res.data!!)
+        }
+    }
+
+    /** Mirror this phone onto Android Auto (sideloaded builds with AA developer mode). */
+    private fun startAutoMirror() {
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        }
+        val mpm = getSystemService(MediaProjectionManager::class.java)
+        autoConsent.launch(mpm.createScreenCaptureIntent())
     }
 
     private val permissions = registerForActivityResult(
@@ -50,9 +71,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         discovery = Discovery(this)
+        val fromCar = intent?.getBooleanExtra(EXTRA_START_AUTO, false) == true
 
         // A device set up as a receiver opens straight into receive mode (auto-start in the car).
-        if (prefs.getString("mode", null) == "receive") {
+        if (prefs.getString("mode", null) == "receive" && !fromCar) {
             startActivity(Intent(this, ReceiverActivity::class.java)); finish(); return
         }
 
@@ -76,6 +98,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        if (fromCar && prefs.getBoolean("notice_ok", false)) startAutoMirror()
     }
 
     override fun onStart() {
@@ -129,6 +152,13 @@ class MainActivity : ComponentActivity() {
         val lastHost = prefs.getString("last_host", null)
         Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Cast to your car", style = MaterialTheme.typography.headlineSmall)
+            Button(onClick = { startAutoMirror() }, Modifier.fillMaxWidth()) {
+                Text("Mirror to Android Auto")
+            }
+            Text("Needs Android Auto developer mode with Unknown sources on.",
+                style = MaterialTheme.typography.bodySmall)
+            HorizontalDivider()
+            Text("Or cast to a SunnyTV head unit on Wi-Fi", style = MaterialTheme.typography.titleMedium)
             OutlinedTextField(value = code, onValueChange = { code = it.filter(Char::isDigit).take(4) },
                 label = { Text("Pairing code on the car screen") })
             Text(if (cars.isEmpty()) "Looking for SunnyTV car screens on this Wi-Fi..." else "Tap your car:")

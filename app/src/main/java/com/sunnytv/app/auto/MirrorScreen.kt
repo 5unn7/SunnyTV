@@ -1,0 +1,80 @@
+package com.sunnytv.app.auto
+
+import android.content.Intent
+import androidx.car.app.AppManager
+import androidx.car.app.CarContext
+import androidx.car.app.Screen
+import androidx.car.app.SurfaceCallback
+import androidx.car.app.SurfaceContainer
+import androidx.car.app.model.Action
+import androidx.car.app.model.ActionStrip
+import androidx.car.app.model.CarColor
+import androidx.car.app.model.Template
+import androidx.car.app.navigation.model.NavigationTemplate
+import androidx.car.app.navigation.model.MessageInfo
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import com.sunnytv.app.MainActivity
+
+/**
+ * The SunnyTV screen inside Android Auto. Uses the navigation template because
+ * it is the only Car App template that gives an app a full drawing surface.
+ * The phone's screen is mirrored onto that surface by [ProjectionHolder].
+ */
+class MirrorScreen(carContext: CarContext) : Screen(carContext) {
+
+    private val refresh: () -> Unit = { invalidate() }
+
+    private val surfaceCallback = object : SurfaceCallback {
+        override fun onSurfaceAvailable(container: SurfaceContainer) {
+            ProjectionHolder.attachSurface(container.surface, container.width, container.height, container.dpi)
+        }
+        override fun onSurfaceDestroyed(container: SurfaceContainer) {
+            ProjectionHolder.detachSurface()
+        }
+    }
+
+    init {
+        lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onCreate(owner: LifecycleOwner) {
+                ProjectionHolder.listeners.add(refresh)
+                carContext.getCarService(AppManager::class.java).setSurfaceCallback(surfaceCallback)
+            }
+            override fun onDestroy(owner: LifecycleOwner) {
+                ProjectionHolder.listeners.remove(refresh)
+                ProjectionHolder.detachSurface()
+            }
+        })
+    }
+
+    override fun onGetTemplate(): Template {
+        val strip = ActionStrip.Builder()
+        if (ProjectionHolder.isCapturing) {
+            strip.addAction(Action.Builder().setTitle("Stop")
+                .setOnClickListener { AutoMirrorService.stop(carContext) }.build())
+        } else {
+            strip.addAction(Action.Builder().setTitle("Start on phone")
+                .setBackgroundColor(CarColor.PRIMARY)
+                .setOnClickListener { openPhoneApp() }.build())
+        }
+
+        val builder = NavigationTemplate.Builder().setActionStrip(strip.build())
+        if (!ProjectionHolder.isCapturing) {
+            // Shown over the empty surface until the phone starts sharing.
+            builder.setNavigationInfo(
+                MessageInfo.Builder("SunnyTV is ready")
+                    .setText("Open SunnyTV on your phone and tap Mirror to Android Auto. Use only when parked.")
+                    .build()
+            )
+        }
+        return builder.build()
+    }
+
+    /** Asks the phone to open SunnyTV so the user can grant screen capture. */
+    private fun openPhoneApp() {
+        val i = Intent(carContext, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra(MainActivity.EXTRA_START_AUTO, true)
+        runCatching { carContext.startActivity(i) }
+    }
+}
