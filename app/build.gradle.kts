@@ -5,6 +5,10 @@ plugins {
 }
 
 android {
+    lint {
+        textReport = true
+        textOutput = file("stdout")
+    }
     namespace = "com.sunnytv.app"
     compileSdk = 35
 

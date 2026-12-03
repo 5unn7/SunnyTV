@@ -1,4 +1,4 @@
-@file:SuppressLint("PrivateApi", "DiscouragedPrivateApi", "BlockedPrivateApi", "SoonBlockedPrivateApi", "NewApi")
+@file:SuppressLint("all")
 
 package com.sunnytv.app.shell
 
