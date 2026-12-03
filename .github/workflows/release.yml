@@ -1,11 +1,13 @@
-name: Release build
+name: Release
 
-# Pushing a tag like v0.2.0 builds the release APK and attaches it, unsigned,
-# to a draft GitHub release. The APK is then signed with the SunnyTV key and
-# the draft is published, which is what the in-app updater reads.
+# Push to the `release` branch.
+# 1. Without dist/sunnytv-<version>.apk: builds the release APK and attaches it,
+#    unsigned, to a draft release named build-<version>.
+# 2. With a signed dist/sunnytv-<version>.apk: publishes release v<version> with it.
+#    The in-app updater reads the latest published release.
 on:
   push:
-    tags: ["v*"]
+    branches: [release]
 
 permissions:
   contents: write
@@ -13,22 +15,36 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v5
+      - name: Read version
+        run: echo "VERSION=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)" >> "$GITHUB_ENV"
+
+      - name: Publish signed APK
+        if: hashFiles(format('dist/sunnytv-{0}.apk', env.VERSION)) != ''
+        run: |
+          gh release view "v$VERSION" >/dev/null 2>&1 && { echo "v$VERSION already published"; exit 0; }
+          gh release create "v$VERSION" "dist/sunnytv-$VERSION.apk" --target "$GITHUB_SHA" --latest \
+            --title "SunnyTV $VERSION" --notes "Install on your phone, then follow Help in the app to show SunnyTV in Android Auto."
+          gh release delete "build-$VERSION" --yes --cleanup-tag || true
+
       - uses: actions/setup-java@v5
+        if: hashFiles(format('dist/sunnytv-{0}.apk', env.VERSION)) == ''
         with:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
+        if: hashFiles(format('dist/sunnytv-{0}.apk', env.VERSION)) == ''
         with:
           gradle-version: "8.11.1"
-      - name: Build release APK
-        run: gradle assembleRelease --stacktrace
-      - name: Draft release with unsigned APK
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Build unsigned release APK into a draft
+        if: hashFiles(format('dist/sunnytv-{0}.apk', env.VERSION)) == ''
         run: |
-          cp app/build/outputs/apk/release/app-release-unsigned.apk "sunnytv-${GITHUB_REF_NAME}-unsigned.apk"
-          gh release create "${GITHUB_REF_NAME}-build" --draft --target "${GITHUB_SHA}" \
-            --title "${GITHUB_REF_NAME} build" --notes "Unsigned build for ${GITHUB_REF_NAME}." \
-            "sunnytv-${GITHUB_REF_NAME}-unsigned.apk"
+          gradle assembleRelease --stacktrace
+          cp app/build/outputs/apk/release/app-release-unsigned.apk "sunnytv-$VERSION-unsigned.apk"
+          gh release delete "build-$VERSION" --yes --cleanup-tag || true
+          gh release create "build-$VERSION" --draft --target "$GITHUB_SHA" \
+            --title "Build $VERSION (unsigned)" --notes "Sign, then commit to dist/ on the release branch." \
+            "sunnytv-$VERSION-unsigned.apk"
