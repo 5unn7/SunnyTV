@@ -258,10 +258,10 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(12.dp))
-                PrimaryButton("Play") {
+                PrimaryButton("Play", onClick = {
                     val url = if (link.startsWith("http")) link else "https://$link"
                     if (link.isNotEmpty()) CarPlayer.play(this@MainActivity, Uri.parse(url))
-                }
+                })
                 Spacer(Modifier.height(12.dp))
                 OutlinedButton(
                     onClick = { pickVideo.launch(arrayOf("video/*")) },
