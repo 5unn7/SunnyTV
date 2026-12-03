@@ -88,6 +88,8 @@ object CarPlayer {
     /** Called by [ProjectionHolder] when Android Auto gives or takes the car surface. */
     fun onCarSurface(s: Surface?, w: Int, h: Int, densityDpi: Int) = onMain {
         surface = s; width = w; height = h; dpi = densityDpi
+        CarApps.onCarSurface(s, w, h, densityDpi)
+        if (CarApps.active) { tearDownDisplay(); return@onMain }
         if (s == null) { tearDownDisplay(); return@onMain }
         val d = display
         if (d != null) { d.resize(w, h, densityDpi); d.surface = s }
@@ -182,9 +184,8 @@ object CarPlayer {
     }
 
     /**
-     * Scales the phone picture onto the car. Fill zooms a sideways phone until the car
-     * screen has no black bars; an upright phone always fits, since filling would crop
-     * away most of it.
+     * Scales the phone picture onto the car. Fill zooms a sideways phone a little to
+     * shrink the black bars; an upright phone always fits.
      */
     private fun layoutMirror() {
         val tv = mirrorView ?: return
@@ -192,7 +193,9 @@ object CarPlayer {
         if (vw <= 0f || vh <= 0f || srcW <= 0 || srcH <= 0) return
         val cw = srcW.toFloat(); val ch = srcH.toFloat()
         val crop = fill && srcW > srcH
-        val scale = if (crop) maxOf(vw / cw, vh / ch) else minOf(vw / cw, vh / ch)
+        val fit = minOf(vw / cw, vh / ch)
+        // Fill trims at most a sliver of the edges; beyond that, black bars are better than lost content.
+        val scale = if (crop) minOf(maxOf(vw / cw, vh / ch), fit * 1.12f) else fit
         tv.setTransform(Matrix().apply { setScale(cw * scale / vw, ch * scale / vh, vw / 2f, vh / 2f) })
     }
 
@@ -223,8 +226,18 @@ object CarPlayer {
         if (nowPlaying == null) tearDownDisplay()
     }
 
+    /** An app on its own car screen takes over: let go of the car surface. */
+    fun yieldCar() = onMain { tearDownDisplay() }
+
+    /** The car app screen ended: show whatever SunnyTV has to show again. */
+    fun reclaimCar() = onMain {
+        val s = surface ?: return@onMain
+        if (display == null) onCarSurface(s, width, height, dpi)
+    }
+
     /** A fresh presentation on our private display over the car surface. */
     private fun presentationOnCar(): Presentation? {
+        if (CarApps.active) return null
         val ctx = app ?: return null
         val s = surface ?: return null
         val dm = ctx.getSystemService(DisplayManager::class.java)
@@ -243,7 +256,8 @@ object CarPlayer {
         nowPlaying = label(uri)
         isPaused = false
         ProjectionHolder.setPlayerActive(true)
-        if (surface != null) show(uri)
+        // An app on the car screen steps aside first; the video shows once it has.
+        if (CarApps.active) CarApps.stop() else if (surface != null) show(uri)
         notifyListeners()
     }
 

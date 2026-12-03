@@ -51,7 +51,15 @@ import com.sunnytv.app.auto.AutoMirrorService
 import com.sunnytv.app.install.Adb
 import com.sunnytv.app.install.PairingService
 import com.sunnytv.app.install.PlayInstall
+import com.sunnytv.app.auto.CarApps
 import com.sunnytv.app.auto.CarPlayer
+import com.sunnytv.app.privacy.MessagingApps
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.graphics.drawable.toBitmap
 import com.sunnytv.app.auto.Landscape
 import com.sunnytv.app.auto.ProjectionHolder
 import com.sunnytv.app.privacy.ForegroundWatcher
@@ -85,8 +93,14 @@ class MainActivity : ComponentActivity() {
     private var rotateAccess by mutableStateOf(false)
     private var rotateBannerDismissed by mutableStateOf(false)
 
+    /** The app open on its own car screen, if any. */
+    private var appOnCar by mutableStateOf<String?>(null)
+    private var appError by mutableStateOf<String?>(null)
+
     private val playerChanged: () -> Unit = {
         runOnUiThread {
+            appOnCar = if (CarApps.active) CarApps.label else null
+            appError = CarApps.failed
             nowPlaying = CarPlayer.nowPlaying
             playerPaused = CarPlayer.isPaused
             carConnected = CarPlayer.hasCar
@@ -122,6 +136,7 @@ class MainActivity : ComponentActivity() {
         landscapeWanted = Landscape.wanted(this)
         CarPlayer.init(this)
         CarPlayer.listeners.add(playerChanged)
+        CarApps.listeners.add(playerChanged)
         PairingService.listeners.add(pairingChanged)
         handleShare(intent)
         val fromCar = intent?.getBooleanExtra(EXTRA_START_AUTO, false) == true
@@ -220,6 +235,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         CarPlayer.listeners.remove(playerChanged)
+        CarApps.listeners.remove(playerChanged)
         super.onDestroy()
     }
 
@@ -271,6 +287,7 @@ class MainActivity : ComponentActivity() {
 
     private fun startCasting() {
         if (ProjectionHolder.isCapturing) return
+        CarApps.stop()
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
@@ -379,6 +396,7 @@ class MainActivity : ComponentActivity() {
             }
             Spacer(Modifier.height(16.dp))
             when {
+                appOnCar != null -> AppLive(appOnCar!!)
                 casting -> Live(mirroring = true)
                 nowPlaying != null -> Live(mirroring = false)
                 else -> Idle(onHelp)
@@ -417,6 +435,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun ColumnScope.Idle(onHelp: () -> Unit) {
         var showPlay by remember { mutableStateOf(false) }
+        var showApps by remember { mutableStateOf(false) }
         // Car status: the hero of the screen.
         Column(
             Modifier.weight(1f).fillMaxWidth()
@@ -468,6 +487,19 @@ class MainActivity : ComponentActivity() {
             Spacer(Modifier.width(10.dp))
             Text("Play a video or link", color = Brand.Ink, style = MaterialTheme.typography.labelLarge)
         }
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = { showApps = true }, modifier = Modifier.fillMaxWidth().height(56.dp),
+            shape = RoundedCornerShape(28.dp), border = BorderStroke(1.dp, Brand.Line),
+        ) {
+            Icon(painterResource(R.drawable.ic_ms_apps), null, tint = Brand.Ink, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(10.dp))
+            Text("Open an app on the car", color = Brand.Ink, style = MaterialTheme.typography.labelLarge)
+        }
+        appError?.let {
+            Text(it, color = Brand.Sun, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+        }
         if (canShareOneApp) {
             Spacer(Modifier.height(6.dp))
             Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -495,6 +527,116 @@ class MainActivity : ComponentActivity() {
             ModalBottomSheet(onDismissRequest = { showPlay = false }, containerColor = Brand.Raised) {
                 PlaySheet(onDone = { showPlay = false })
             }
+        }
+        if (showApps) {
+            ModalBottomSheet(onDismissRequest = { showApps = false }, containerColor = Brand.Raised) {
+                AppsSheet(onDone = { showApps = false })
+            }
+        }
+    }
+
+    private class CarApp(val label: String, val component: String, val icon: ImageBitmap)
+
+    /** Launchable apps, chat apps left out so they can never reach the car. */
+    private fun loadApps(): List<CarApp> {
+        val pm = packageManager
+        val chats = MessagingApps(this)
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        @Suppress("DEPRECATION")
+        return pm.queryIntentActivities(launcher, 0)
+            .filter { it.activityInfo.packageName != packageName && !chats.isMessaging(it.activityInfo.packageName) }
+            .map {
+                val px = (40 * resources.displayMetrics.density).toInt()
+                CarApp(it.loadLabel(pm).toString(), "${it.activityInfo.packageName}/${it.activityInfo.name}",
+                    it.loadIcon(pm).toBitmap(px, px).asImageBitmap())
+            }
+            .distinctBy { it.component }
+            .sortedBy { it.label.lowercase() }
+    }
+
+    @Composable
+    private fun AppsSheet(onDone: () -> Unit) {
+        val linked = adbPaired && Build.VERSION.SDK_INT >= 30
+        var apps by remember { mutableStateOf<List<CarApp>?>(null) }
+        LaunchedEffect(linked) {
+            if (linked) thread(name = "sunny-apps") { val a = loadApps(); runOnUiThread { apps = a } }
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
+            Text("Open on car", style = MaterialTheme.typography.titleLarge)
+            Spacer(Modifier.height(16.dp))
+            if (!linked) {
+                Text(if (Build.VERSION.SDK_INT >= 30) "Pair Wireless debugging once. Apps then run on their own car screen, full size, even with your phone locked."
+                     else "Needs Android 11 or newer.",
+                    color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
+                if (Build.VERSION.SDK_INT >= 30) {
+                    Spacer(Modifier.height(16.dp))
+                    Button(
+                        onClick = { onDone(); startPairing() },
+                        modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Brand.Sun, contentColor = Brand.Ground),
+                    ) { Text("Pair now") }
+                }
+                return@Column
+            }
+            val list = apps
+            if (list == null) {
+                Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(24.dp), color = Brand.Sun, strokeWidth = 2.dp)
+                }
+                return@Column
+            }
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 520.dp)) {
+                items(list, key = { it.component }) { a ->
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                            .clickable { CarApps.start(this@MainActivity, a.component, a.label); onDone() }
+                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Image(a.icon, null, Modifier.size(40.dp))
+                        Spacer(Modifier.width(14.dp))
+                        Text(a.label, style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+            }
+        }
+    }
+
+    /** An app is running on its own car screen. */
+    @Composable
+    private fun ColumnScope.AppLive(label: String) {
+        Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(8.dp).background(Brand.Sun, CircleShape))
+            Spacer(Modifier.width(8.dp))
+            Text(if (carConnected) "On the car" else "Open SunnyTV on the car screen",
+                color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
+        }
+        Column(
+            Modifier.weight(1f).fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Icon(painterResource(R.drawable.ic_ms_apps), null, tint = Brand.Sun, modifier = Modifier.size(56.dp))
+            Spacer(Modifier.height(14.dp))
+            Text(label, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(6.dp))
+            Text("Runs on the car. Your phone is free.", color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+            OutlinedButton(
+                onClick = { CarApps.back() }, modifier = Modifier.size(56.dp),
+                shape = CircleShape, contentPadding = PaddingValues(0.dp), border = BorderStroke(1.dp, Brand.Line),
+            ) { Icon(painterResource(R.drawable.ic_ms_arrow_back), "Back", tint = Brand.Ink, modifier = Modifier.size(24.dp)) }
+        }
+        Spacer(Modifier.height(16.dp))
+        Button(
+            onClick = { CarApps.stop() },
+            modifier = Modifier.fillMaxWidth().height(56.dp), shape = RoundedCornerShape(28.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Brand.Ink, contentColor = Brand.Ground),
+        ) {
+            Icon(painterResource(R.drawable.ic_ms_stop), null, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Stop", style = MaterialTheme.typography.labelLarge)
         }
     }
 

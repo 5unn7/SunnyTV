@@ -39,8 +39,12 @@ class MirrorScreen(carContext: CarContext) : Screen(carContext) {
             ProjectionHolder.attachSurface(container.surface, container.width, container.height, container.dpi)
         }
         override fun onSurfaceDestroyed(container: SurfaceContainer) = safe { ProjectionHolder.detachSurface() }
-        override fun onClick(x: Float, y: Float) = safe { CarPlayer.tap(x, y) }
-        override fun onScroll(distanceX: Float, distanceY: Float) = safe { CarPlayer.scroll(distanceX, distanceY) }
+        override fun onClick(x: Float, y: Float) = safe {
+            if (CarApps.active) CarApps.tap(x, y) else CarPlayer.tap(x, y)
+        }
+        override fun onScroll(distanceX: Float, distanceY: Float) = safe {
+            if (CarApps.active) CarApps.scroll(distanceX, distanceY) else CarPlayer.scroll(distanceX, distanceY)
+        }
     }
 
     init {
@@ -49,11 +53,13 @@ class MirrorScreen(carContext: CarContext) : Screen(carContext) {
                 CarPlayer.init(carContext)
                 ProjectionHolder.listeners.add(refresh)
                 CarPlayer.listeners.add(refresh)
+                CarApps.listeners.add(refresh)
                 carContext.getCarService(AppManager::class.java).setSurfaceCallback(surfaceCallback)
             }
             override fun onDestroy(owner: LifecycleOwner) {
                 ProjectionHolder.listeners.remove(refresh)
                 CarPlayer.listeners.remove(refresh)
+                CarApps.listeners.remove(refresh)
                 ProjectionHolder.detachSurface()
             }
         })
@@ -82,6 +88,16 @@ class MirrorScreen(carContext: CarContext) : Screen(carContext) {
      */
     private fun buildTemplate(): Template {
         val strip = ActionStrip.Builder()
+        if (CarApps.active) {
+            // An app runs on its own car screen: taps reach it, the pan button scrolls it.
+            strip.addAction(iconAction(R.drawable.ic_ms_arrow_back) { CarApps.back() })
+            strip.addAction(iconAction(R.drawable.ic_ms_stop) { CarApps.stop() })
+            val b = NavigationTemplate.Builder().setActionStrip(strip.build())
+            if (carContext.carAppApiLevel >= CarAppApiLevels.LEVEL_2) {
+                b.setMapActionStrip(ActionStrip.Builder().addAction(Action.PAN).build())
+            }
+            return b.build()
+        }
         val playing = CarPlayer.nowPlaying != null
         if (playing) {
             strip.addAction(iconAction(if (CarPlayer.isPaused) R.drawable.ic_ms_play_arrow else R.drawable.ic_ms_pause) {
