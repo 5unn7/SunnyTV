@@ -34,14 +34,25 @@ class MirrorScreen(carContext: CarContext) : Screen(carContext) {
         try { block() } catch (t: Throwable) { com.sunnytv.app.CrashLog.record(carContext, t) }
     }
 
+    private var stable: android.graphics.Rect? = null
+    private var visible: android.graphics.Rect? = null
+
+    /** The stable area never moves when buttons fade in and out, so video doesn't jump. */
+    private fun applyArea() {
+        CarPlayer.setArea(stable?.takeIf { !it.isEmpty } ?: visible)
+    }
+
     private val surfaceCallback = object : SurfaceCallback {
         override fun onSurfaceAvailable(container: SurfaceContainer) = safe {
             ProjectionHolder.attachSurface(container.surface, container.width, container.height, container.dpi)
         }
         override fun onSurfaceDestroyed(container: SurfaceContainer) = safe { ProjectionHolder.detachSurface() }
         override fun onClick(x: Float, y: Float) = safe {
-            if (CarApps.active) CarApps.tap(x, y) else CarPlayer.tap(x, y)
+            if (CarApps.active) CarApps.tap(x - CarPlayer.contentLeft, y - CarPlayer.contentTop) else CarPlayer.tap(x, y)
         }
+        // Content stays inside the area Android Auto keeps free (beside the media card).
+        override fun onStableAreaChanged(stableArea: android.graphics.Rect) = safe { stable = stableArea; applyArea() }
+        override fun onVisibleAreaChanged(visibleArea: android.graphics.Rect) = safe { visible = visibleArea; applyArea() }
         override fun onScroll(distanceX: Float, distanceY: Float) = safe {
             if (CarApps.active) CarApps.scroll(distanceX, distanceY) else CarPlayer.scroll(distanceX, distanceY)
         }
@@ -113,7 +124,9 @@ class MirrorScreen(carContext: CarContext) : Screen(carContext) {
             })
             strip.addAction(iconAction(R.drawable.ic_ms_stop) { AutoMirrorService.stop(carContext) })
         } else {
-            strip.addAction(Action.Builder().setTitle("Start").setOnClickListener { openPhoneApp() }.build())
+            strip.addAction(Action.Builder().setTitle("Apps")
+                .setOnClickListener { screenManager.push(AppsScreen(carContext)) }.build())
+            strip.addAction(iconAction(R.drawable.ic_ms_cast) { openPhoneApp() })
         }
 
         val builder = NavigationTemplate.Builder().setActionStrip(strip.build())
@@ -123,7 +136,7 @@ class MirrorScreen(carContext: CarContext) : Screen(carContext) {
         }
         if (!playing && !ProjectionHolder.isCapturing) {
             // Shown over the empty surface until the phone starts sharing.
-            builder.setNavigationInfo(MessageInfo.Builder("Start on your phone").build())
+            builder.setNavigationInfo(MessageInfo.Builder("Open an app or mirror your phone").build())
         }
         return builder.build()
     }

@@ -5,6 +5,7 @@ import android.app.Presentation
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -88,14 +89,91 @@ object CarPlayer {
     /** Called by [ProjectionHolder] when Android Auto gives or takes the car surface. */
     fun onCarSurface(s: Surface?, w: Int, h: Int, densityDpi: Int) = onMain {
         surface = s; width = w; height = h; dpi = densityDpi
-        CarApps.onCarSurface(s, w, h, densityDpi)
-        if (CarApps.active) { tearDownDisplay(); return@onMain }
         if (s == null) { tearDownDisplay(); return@onMain }
         val d = display
         if (d != null) { d.resize(w, h, densityDpi); d.surface = s }
+        else if (appsWanted) showApps()
         else if (nowPlaying != null) pending?.let { show(it) }
         else if (card != null) card?.let { showCard(it.first, it.second) }
         else if (mirrorWanted) mirrorSink?.let { showMirror(it) }
+    }
+
+    // --- Where content goes ------------------------------------------------------
+    //
+    // Android Auto can lay its own cards (media, rail) over part of the car surface.
+    // Content sits in the area it guarantees to keep free, so nothing is hidden or
+    // off-center; outside that area stays black.
+
+    private var area: Rect? = null
+    private var content: View? = null
+
+    /** The free area of the car surface, from Android Auto. Null means all of it. */
+    fun setArea(r: Rect?) = onMain {
+        val clean = r?.takeIf { !it.isEmpty && it.width() > 100 && it.height() > 100 }?.let { Rect(it) }
+        if (clean == area) return@onMain
+        area = clean
+        content?.let { it.layoutParams = placement() }
+    }
+
+    /** Car-surface offset of the content, for mapping taps. */
+    val contentLeft: Int get() = area?.left ?: 0
+    val contentTop: Int get() = area?.top ?: 0
+
+    private fun placement(): FrameLayout.LayoutParams {
+        val r = area ?: return FrameLayout.LayoutParams(-1, -1)
+        return FrameLayout.LayoutParams(r.width(), r.height()).apply { leftMargin = r.left; topMargin = r.top }
+    }
+
+    /** A black full-surface root with [view] placed in the free area. */
+    private fun rooted(p: Presentation, view: View): FrameLayout {
+        val root = FrameLayout(p.context).apply { setBackgroundColor(Color.BLACK) }
+        root.addView(view, placement())
+        content = view
+        return root
+    }
+
+    // --- Apps on their own car screen -------------------------------------------
+
+    private var appsWanted = false
+    private var appView: TextureView? = null
+
+    /** Gives the free area to an app running on its own display (see [CarApps]). */
+    fun showApps() = onMain {
+        appsWanted = true
+        if (appView != null) return@onMain
+        val p = presentationOnCar() ?: return@onMain
+        val tv = TextureView(p.context)
+        tv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            private var own: Surface? = null
+            override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                if (appView !== tv) return
+                st.setDefaultBufferSize(w, h)
+                val s = Surface(st).also { own = it }
+                CarApps.onAppSurface(s, w, h, dpi)
+            }
+            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
+                st.setDefaultBufferSize(w, h)
+                own?.let { CarApps.onAppSurface(it, w, h, dpi) }
+            }
+            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                if (appView === tv || appView == null) CarApps.onAppSurface(null, 0, 0, 0)
+                own?.release(); own = null
+                return true
+            }
+            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+        }
+        appView = tv
+        p.setContentView(rooted(p, tv))
+        p.show()
+        edgeToEdge(p)
+    }
+
+    /** The app screen ended: show whatever SunnyTV has to show again. */
+    fun hideApps() = onMain {
+        if (!appsWanted) return@onMain
+        appsWanted = false
+        tearDownDisplay()
+        surface?.let { onCarSurface(it, width, height, dpi) }
     }
 
     /**
@@ -106,9 +184,8 @@ object CarPlayer {
         mirrorSink = sink
         mirrorWanted = true
         card = null
-        if (nowPlaying != null || mirrorView != null) return@onMain
+        if (appsWanted || nowPlaying != null || mirrorView != null) return@onMain
         val p = presentationOnCar() ?: return@onMain
-        val root = FrameLayout(p.context).apply { setBackgroundColor(Color.BLACK) }
         val tv = TextureView(p.context)
         tv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             private var own: Surface? = null
@@ -130,9 +207,8 @@ object CarPlayer {
             }
             override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
         }
-        root.addView(tv, ViewGroup.LayoutParams(-1, -1))
         mirrorView = tv
-        p.setContentView(root)
+        p.setContentView(rooted(p, tv))
         p.show()
         edgeToEdge(p)
         watchRotation()
@@ -202,7 +278,7 @@ object CarPlayer {
     /** A calm full-screen card, for example while a chat app is open on the phone. */
     fun showCard(title: String, note: String?) = onMain {
         card = title to note
-        if (nowPlaying != null) return@onMain
+        if (appsWanted || nowPlaying != null) return@onMain
         val p = presentationOnCar() ?: return@onMain
         val col = android.widget.LinearLayout(p.context).apply {
             orientation = android.widget.LinearLayout.VERTICAL
@@ -215,7 +291,7 @@ object CarPlayer {
         }
         col.addView(line(title, 30f, Color.rgb(244, 244, 242), true))
         note?.let { col.addView(line(it, 18f, Color.rgb(140, 140, 147), false)) }
-        p.setContentView(col)
+        p.setContentView(rooted(p, col))
         p.show()
         edgeToEdge(p)
     }
@@ -226,18 +302,8 @@ object CarPlayer {
         if (nowPlaying == null) tearDownDisplay()
     }
 
-    /** An app on its own car screen takes over: let go of the car surface. */
-    fun yieldCar() = onMain { tearDownDisplay() }
-
-    /** The car app screen ended: show whatever SunnyTV has to show again. */
-    fun reclaimCar() = onMain {
-        val s = surface ?: return@onMain
-        if (display == null) onCarSurface(s, width, height, dpi)
-    }
-
     /** A fresh presentation on our private display over the car surface. */
     private fun presentationOnCar(): Presentation? {
-        if (CarApps.active) return null
         val ctx = app ?: return null
         val s = surface ?: return null
         val dm = ctx.getSystemService(DisplayManager::class.java)
@@ -257,7 +323,7 @@ object CarPlayer {
         isPaused = false
         ProjectionHolder.setPlayerActive(true)
         // An app on the car screen steps aside first; the video shows once it has.
-        if (CarApps.active) CarApps.stop() else if (surface != null) show(uri)
+        if (CarApps.active) CarApps.stop() else if (surface != null && !appsWanted) show(uri)
         notifyListeners()
     }
 
@@ -304,27 +370,28 @@ object CarPlayer {
     private fun show(uri: Uri) {
         val ctx = app ?: return
         val p = presentationOnCar() ?: return
-        val root = FrameLayout(p.context).apply { setBackgroundColor(Color.BLACK) }
-
+        val view: View
         if (isVideo(uri)) {
             val exo = ExoPlayer.Builder(ctx).build().also { player = it }
-            val view = PlayerView(p.context).apply {
+            val pv = PlayerView(p.context).apply {
                 useController = false
                 resizeMode = if (fill) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
                 this.player = exo
-            }.also { videoView = it }
-            root.addView(view, ViewGroup.LayoutParams(-1, -1))
+            }
+            videoView = pv
+            view = pv
             exo.setMediaItem(MediaItem.fromUri(uri))
             exo.addListener(object : Player.Listener {
                 override fun onIsPlayingChanged(playing: Boolean) { isPaused = !playing; notifyListeners() }
             })
             exo.prepare(); exo.playWhenReady = true
         } else {
-            val w = buildWebView(p.context).also { web = it }
-            root.addView(w, ViewGroup.LayoutParams(-1, -1))
+            val w = buildWebView(p.context)
+            web = w
+            view = w
             w.loadUrl(webUrl(uri))
         }
-        p.setContentView(root)
+        p.setContentView(rooted(p, view))
         p.show()
         edgeToEdge(p)
     }
@@ -358,6 +425,8 @@ object CarPlayer {
         player?.release(); player = null
         videoView = null
         mirrorView = null
+        appView = null
+        content = null
         unwatchRotation()
         web?.destroy(); web = null
     }
