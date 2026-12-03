@@ -23,7 +23,10 @@ object Updater {
     data class Release(val version: String, val apkUrl: String)
 
     /** Network call: run off the main thread. Returns a release newer than [current], or null. */
-    fun check(current: String): Release? = runCatching {
+    fun check(current: String): Release? = latest(current).getOrNull()
+
+    /** Like [check], but a failed request is a failure instead of "up to date". */
+    fun latest(current: String): Result<Release?> = runCatching {
         val conn = (URL(LATEST).openConnection() as HttpURLConnection).apply {
             connectTimeout = 8_000; readTimeout = 8_000
             setRequestProperty("Accept", "application/vnd.github+json")
@@ -37,7 +40,7 @@ object Updater {
                 ?.getString("browser_download_url") ?: return@use null
             if (isNewer(tag, current)) Release(tag, apk) else null
         }
-    }.getOrNull()
+    }
 
     fun isNewer(candidate: String, current: String): Boolean {
         fun parts(v: String) = v.split('.', '-').mapNotNull { it.toIntOrNull() }

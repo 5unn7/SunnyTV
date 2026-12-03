@@ -21,6 +21,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -117,12 +120,14 @@ class MainActivity : ComponentActivity() {
             SunnyTheme {
                 var accepted by remember { mutableStateOf(prefs.getBoolean("notice_ok", false)) }
                 var page by remember { mutableStateOf("home") }
-                BackHandler(enabled = page == "help") { page = "home" }
+                BackHandler(enabled = page != "home") { page = if (page == "help-from-settings") "settings" else "home" }
                 Surface(Modifier.fillMaxSize()) {
                     when {
                         !accepted -> Notice { prefs.edit().putBoolean("notice_ok", true).apply(); accepted = true }
                         page == "help" -> Help(onBack = { page = "home" })
-                        else -> Home(onHelp = { page = "help" })
+                        page == "help-from-settings" -> Help(onBack = { page = "settings" })
+                        page == "settings" -> SettingsScreen(onBack = { page = "home" }, onHelp = { page = "help-from-settings" })
+                        else -> Home(onHelp = { page = "help" }, onSettings = { page = "settings" })
                     }
                 }
             }
@@ -272,7 +277,7 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun Home(onHelp: () -> Unit) {
+    private fun Home(onHelp: () -> Unit, onSettings: () -> Unit) {
         Column(Modifier.fillMaxSize().padding(horizontal = 20.dp).padding(top = 40.dp, bottom = 24.dp)) {
             update?.let { r ->
                 UpdateBanner(r)
@@ -282,9 +287,14 @@ class MainActivity : ComponentActivity() {
                 Wordmark()
                 Spacer(Modifier.weight(1f))
                 OutlinedButton(
-                    onClick = onHelp, shape = CircleShape, modifier = Modifier.size(40.dp),
+                    onClick = onSettings, shape = CircleShape, modifier = Modifier.size(40.dp),
                     contentPadding = PaddingValues(0.dp), border = BorderStroke(1.dp, Brand.Line),
-                ) { Icon(painterResource(R.drawable.ic_ms_help), "Help", tint = Brand.Ink, modifier = Modifier.size(22.dp)) }
+                ) {
+                    Box {
+                        Icon(painterResource(R.drawable.ic_ms_settings), "Settings", tint = Brand.Ink, modifier = Modifier.size(22.dp))
+                        if (update != null) Box(Modifier.align(Alignment.TopEnd).size(8.dp).background(Brand.Sun, CircleShape))
+                    }
+                }
             }
             Spacer(Modifier.height(16.dp))
             when {
@@ -557,6 +567,128 @@ class MainActivity : ComponentActivity() {
                 shape = RoundedCornerShape(12.dp), modifier = Modifier.height(40.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Brand.Sun, contentColor = Brand.Ground),
             ) { Text(if (updating) "Downloading" else "Update") }
+        }
+    }
+
+    private sealed interface UpdateState {
+        data object Idle : UpdateState
+        data object Checking : UpdateState
+        data object UpToDate : UpdateState
+        data object Failed : UpdateState
+    }
+    private var updateState by mutableStateOf<UpdateState>(UpdateState.Idle)
+
+    private fun checkForUpdate() {
+        updateState = UpdateState.Checking
+        thread(name = "sunny-update-check") {
+            val res = Updater.latest(BuildConfig.VERSION_NAME)
+            runOnUiThread {
+                res.onSuccess { r -> update = r; updateState = if (r == null) UpdateState.UpToDate else UpdateState.Idle }
+                    .onFailure { updateState = UpdateState.Failed }
+            }
+        }
+    }
+
+    @Composable
+    private fun SettingsScreen(onBack: () -> Unit, onHelp: () -> Unit) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp).padding(top = 36.dp, bottom = 28.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack, modifier = Modifier.offset(x = (-12).dp)) {
+                    Icon(painterResource(R.drawable.ic_ms_arrow_back), "Back", tint = Brand.Ink)
+                }
+            }
+            Text("Settings", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(horizontal = 4.dp))
+            Spacer(Modifier.height(20.dp))
+
+            SettingsGroup("App") {
+                val r = update
+                SettingsRow(R.drawable.ic_ms_system_update, "Version ${BuildConfig.VERSION_NAME}",
+                    sub = when {
+                        r != null -> "Version ${r.version} is ready"
+                        updateState == UpdateState.UpToDate -> "Up to date"
+                        updateState == UpdateState.Failed -> "Couldn't check"
+                        else -> null
+                    }) {
+                    when {
+                        r != null -> Button(
+                            onClick = { installUpdate(r) }, enabled = !updating,
+                            shape = RoundedCornerShape(12.dp), modifier = Modifier.height(40.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Brand.Sun, contentColor = Brand.Ground),
+                        ) { Text(if (updating) "Downloading" else "Update") }
+                        updateState == UpdateState.Checking ->
+                            CircularProgressIndicator(Modifier.size(22.dp), color = Brand.Sun, strokeWidth = 2.dp)
+                        else -> TextButton(onClick = ::checkForUpdate) {
+                            Text(if (updateState == UpdateState.Failed) "Try again" else "Check", color = Brand.Sun)
+                        }
+                    }
+                }
+            }
+
+            SettingsGroup("Privacy") {
+                if (canShareOneApp) {
+                    SettingsRow(R.drawable.ic_ms_lock, "Share one app only") {
+                        Switch(checked = !wholeScreen, colors = switchColors(), onCheckedChange = { one ->
+                            wholeScreen = !one
+                            prefs.edit().putBoolean("whole_screen", !one).apply()
+                        })
+                    }
+                }
+                SettingsRow(R.drawable.ic_ms_notifications_off, "Mute notifications", sub = "Whole screen only") {
+                    Switch(checked = muting, onCheckedChange = ::setMute, colors = switchColors())
+                }
+                SettingsRow(R.drawable.ic_ms_chat, "Pause for chat apps", sub = if (usageAccess) null else "Needs Usage access") {
+                    if (usageAccess) Text("On", color = Brand.Muted, style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(end = 8.dp))
+                    else TextButton(onClick = { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }) {
+                        Text("Allow", color = Brand.Sun)
+                    }
+                }
+            }
+
+            SettingsGroup("Help") {
+                SettingsRow(R.drawable.ic_ms_help, "Set up Android Auto", onClick = onHelp) {
+                    Icon(painterResource(R.drawable.ic_ms_chevron_right), null, tint = Brand.Muted, modifier = Modifier.padding(end = 8.dp))
+                }
+                SettingsRow(R.drawable.ic_ms_open_in_new, "Open Android Auto settings", onClick = ::openAndroidAutoSettings) {
+                    Icon(painterResource(R.drawable.ic_ms_chevron_right), null, tint = Brand.Muted, modifier = Modifier.padding(end = 8.dp))
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
+        Text(title, color = Brand.Muted, style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Brand.Surface)
+                .border(1.dp, Brand.Line, RoundedCornerShape(20.dp)),
+            content = content,
+        )
+        Spacer(Modifier.height(24.dp))
+    }
+
+    @Composable
+    private fun SettingsRow(
+        icon: Int, title: String, sub: String? = null, onClick: (() -> Unit)? = null,
+        trailing: @Composable RowScope.() -> Unit,
+    ) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 64.dp)
+                .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+                .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(painterResource(icon), null, tint = Brand.Muted, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.bodyLarge)
+                if (sub != null) Text(sub, color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
+            }
+            trailing()
         }
     }
 
