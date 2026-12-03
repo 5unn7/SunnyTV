@@ -30,6 +30,7 @@ class AutoMirrorService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) { stopSelf(); return START_NOT_STICKY }
         startForegroundNotice()
+        CarPlayer.init(this)
 
         val resultCode = intent!!.getIntExtra(EXTRA_RESULT_CODE, 0)
         val data: Intent = if (Build.VERSION.SDK_INT >= 33)

@@ -1,0 +1,263 @@
+package com.sunnytv.app.auto
+
+import android.annotation.SuppressLint
+import android.app.Presentation
+import android.content.Context
+import android.graphics.Color
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.Surface
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.annotation.OptIn
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+
+/**
+ * SunnyTV's own player on the car screen. It draws onto a private display
+ * backed by the car surface, so the phone stays free for other apps and
+ * nothing but the chosen video or page ever reaches the car.
+ */
+@SuppressLint("StaticFieldLeak")
+@OptIn(UnstableApi::class) // PlayerView resize modes are marked unstable in Media3
+object CarPlayer {
+    private val main = Handler(Looper.getMainLooper())
+
+    private var app: Context? = null
+    private var surface: Surface? = null
+    private var width = 0
+    private var height = 0
+    private var dpi = 160
+
+    private var display: VirtualDisplay? = null
+    private var presentation: Presentation? = null
+    private var player: ExoPlayer? = null
+    private var web: WebView? = null
+    private var pending: Uri? = null
+    private var card: Pair<String, String?>? = null
+
+    /** What is playing, for the phone and car buttons. Null when idle. */
+    @Volatile var nowPlaying: String? = null
+        private set
+    @Volatile var isPaused = false
+        private set
+
+    /** Fill crops the edges to use the whole car screen; Fit shows the full frame. */
+    @Volatile var fill = true
+        private set
+    private var videoView: PlayerView? = null
+    val isVideo: Boolean get() = player != null
+
+    val listeners = mutableSetOf<() -> Unit>()
+
+    /** Runs now on the main thread, or posts to it. Keeps producer hand-offs in order. */
+    private fun onMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post(block)
+    }
+
+    fun init(context: Context) { if (app == null) app = context.applicationContext }
+
+    /** Called by [ProjectionHolder] when Android Auto gives or takes the car surface. */
+    fun onCarSurface(s: Surface?, w: Int, h: Int, densityDpi: Int) = onMain {
+        surface = s; width = w; height = h; dpi = densityDpi
+        if (s == null) { tearDownDisplay(); return@onMain }
+        val d = display
+        if (d != null) { d.resize(w, h, densityDpi); d.surface = s }
+        else if (nowPlaying != null) pending?.let { show(it) }
+        else card?.let { showCard(it.first, it.second) }
+    }
+
+    /** A calm full-screen card, for example while a chat app is open on the phone. */
+    fun showCard(title: String, note: String?) = onMain {
+        card = title to note
+        if (nowPlaying != null) return@onMain
+        val p = presentationOnCar() ?: return@onMain
+        val col = android.widget.LinearLayout(p.context).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER
+            setBackgroundColor(Color.rgb(14, 14, 16))
+        }
+        fun line(text: String, size: Float, color: Int, bold: Boolean) = android.widget.TextView(p.context).apply {
+            this.text = text; textSize = size; setTextColor(color); gravity = android.view.Gravity.CENTER
+            if (bold) typeface = android.graphics.Typeface.DEFAULT_BOLD
+        }
+        col.addView(line(title, 30f, Color.rgb(244, 244, 242), true))
+        note?.let { col.addView(line(it, 18f, Color.rgb(140, 140, 147), false)) }
+        p.setContentView(col)
+        p.show()
+        edgeToEdge(p)
+    }
+
+    fun hideCard() = onMain {
+        if (card == null) return@onMain
+        card = null
+        if (nowPlaying == null) tearDownDisplay()
+    }
+
+    /** A fresh presentation on our private display over the car surface. */
+    private fun presentationOnCar(): Presentation? {
+        val ctx = app ?: return null
+        val s = surface ?: return null
+        val dm = ctx.getSystemService(DisplayManager::class.java)
+        val d = display ?: dm.createVirtualDisplay("SunnyTV-Car", width, height, dpi, s, 0).also { display = it }
+        presentation?.dismiss()
+        releaseContent()
+        return Presentation(ctx, d.display).also { presentation = it }
+    }
+
+    val hasCar: Boolean get() = surface != null
+
+    /** Plays a link, a phone video (content:// uri) or a web page on the car. */
+    fun play(context: Context, uri: Uri) = onMain {
+        init(context)
+        pending = uri
+        nowPlaying = label(uri)
+        isPaused = false
+        ProjectionHolder.setPlayerActive(true)
+        if (surface != null) show(uri)
+        notifyListeners()
+    }
+
+    fun togglePause() = onMain {
+        val p = player
+        if (p != null) { if (p.isPlaying) p.pause() else p.play(); isPaused = !p.isPlaying }
+        else web?.let { w ->
+            isPaused = !isPaused
+            w.evaluateJavascript(
+                "document.querySelectorAll('video').forEach(v=>v.${if (isPaused) "pause" else "play"}())", null)
+        }
+        notifyListeners()
+    }
+
+    fun toggleFill() = onMain {
+        fill = !fill
+        videoView?.resizeMode = if (fill) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+        notifyListeners()
+    }
+
+    fun stop() = onMain {
+        pending = null
+        nowPlaying = null
+        isPaused = false
+        tearDownDisplay()
+        card = null
+        ProjectionHolder.setPlayerActive(false)
+        notifyListeners()
+    }
+
+    /** Taps on the car screen go to the page or player. */
+    fun tap(x: Float, y: Float) = onMain {
+        val root = presentation?.window?.decorView ?: return@onMain
+        val t = SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x, y, 0)
+        val up = MotionEvent.obtain(t, t + 60, MotionEvent.ACTION_UP, x, y, 0)
+        root.dispatchTouchEvent(down); root.dispatchTouchEvent(up)
+        down.recycle(); up.recycle()
+    }
+
+    fun scroll(dx: Float, dy: Float) = onMain { web?.scrollBy(dx.toInt(), dy.toInt()) }
+
+    private fun show(uri: Uri) {
+        val ctx = app ?: return
+        val p = presentationOnCar() ?: return
+        val root = FrameLayout(p.context).apply { setBackgroundColor(Color.BLACK) }
+
+        if (isVideo(uri)) {
+            val exo = ExoPlayer.Builder(ctx).build().also { player = it }
+            val view = PlayerView(p.context).apply {
+                useController = false
+                resizeMode = if (fill) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+                this.player = exo
+            }.also { videoView = it }
+            root.addView(view, ViewGroup.LayoutParams(-1, -1))
+            exo.setMediaItem(MediaItem.fromUri(uri))
+            exo.addListener(object : Player.Listener {
+                override fun onIsPlayingChanged(playing: Boolean) { isPaused = !playing; notifyListeners() }
+            })
+            exo.prepare(); exo.playWhenReady = true
+        } else {
+            val w = buildWebView(p.context).also { web = it }
+            root.addView(w, ViewGroup.LayoutParams(-1, -1))
+            w.loadUrl(webUrl(uri))
+        }
+        p.setContentView(root)
+        p.show()
+        edgeToEdge(p)
+    }
+
+    /** Use every pixel of the car surface. */
+    private fun edgeToEdge(p: Presentation) {
+        p.window?.apply {
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            @Suppress("DEPRECATION")
+            decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+            decorView.setPadding(0, 0, 0, 0)
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun buildWebView(ctx: Context) = WebView(ctx).apply {
+        settings.javaScriptEnabled = true
+        settings.domStorageEnabled = true
+        settings.mediaPlaybackRequiresUserGesture = false
+        settings.loadWithOverviewMode = true
+        settings.useWideViewPort = true
+        webViewClient = WebViewClient()
+        webChromeClient = WebChromeClient()
+        setBackgroundColor(Color.BLACK)
+        overScrollMode = View.OVER_SCROLL_NEVER
+    }
+
+    private fun releaseContent() {
+        player?.release(); player = null
+        videoView = null
+        web?.destroy(); web = null
+    }
+
+    private fun tearDownDisplay() {
+        presentation?.dismiss(); presentation = null
+        releaseContent()
+        display?.release(); display = null
+    }
+
+    private fun isVideo(uri: Uri): Boolean {
+        if (uri.scheme == "content" || uri.scheme == "file") return true
+        val path = uri.path?.lowercase() ?: return false
+        return listOf(".mp4", ".m3u8", ".webm", ".mkv", ".mov", ".mpd", ".ts", ".mp3", ".aac", ".m4a")
+            .any { path.endsWith(it) }
+    }
+
+    /** YouTube watch links open as a full-screen, autoplaying embed. */
+    private fun webUrl(uri: Uri): String {
+        val host = uri.host ?: ""
+        val id = when {
+            host.endsWith("youtu.be") -> uri.lastPathSegment
+            host.contains("youtube.com") && uri.path == "/watch" -> uri.getQueryParameter("v")
+            host.contains("youtube.com") && uri.path?.startsWith("/shorts/") == true -> uri.lastPathSegment
+            else -> null
+        }
+        return if (id != null) "https://www.youtube.com/embed/$id?autoplay=1&playsinline=1" else uri.toString()
+    }
+
+    private fun label(uri: Uri): String = when {
+        uri.scheme == "content" -> "Video from your phone"
+        else -> uri.host?.removePrefix("www.") ?: "Video"
+    }
+
+    private fun notifyListeners() = listeners.toList().forEach { it() }
+}

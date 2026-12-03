@@ -2,6 +2,7 @@ package com.sunnytv.app.auto
 
 import android.content.Intent
 import androidx.car.app.AppManager
+import androidx.car.app.versioning.CarAppApiLevels
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
 import androidx.car.app.SurfaceCallback
@@ -32,16 +33,21 @@ class MirrorScreen(carContext: CarContext) : Screen(carContext) {
         override fun onSurfaceDestroyed(container: SurfaceContainer) {
             ProjectionHolder.detachSurface()
         }
+        override fun onClick(x: Float, y: Float) { CarPlayer.tap(x, y) }
+        override fun onScroll(distanceX: Float, distanceY: Float) { CarPlayer.scroll(distanceX, distanceY) }
     }
 
     init {
         lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onCreate(owner: LifecycleOwner) {
+                CarPlayer.init(carContext)
                 ProjectionHolder.listeners.add(refresh)
+                CarPlayer.listeners.add(refresh)
                 carContext.getCarService(AppManager::class.java).setSurfaceCallback(surfaceCallback)
             }
             override fun onDestroy(owner: LifecycleOwner) {
                 ProjectionHolder.listeners.remove(refresh)
+                CarPlayer.listeners.remove(refresh)
                 ProjectionHolder.detachSurface()
             }
         })
@@ -49,7 +55,15 @@ class MirrorScreen(carContext: CarContext) : Screen(carContext) {
 
     override fun onGetTemplate(): Template {
         val strip = ActionStrip.Builder()
-        if (ProjectionHolder.isCapturing) {
+        val playing = CarPlayer.nowPlaying != null
+        if (playing) {
+            strip.addAction(Action.Builder().setTitle(if (CarPlayer.isPaused) "Play" else "Pause")
+                .setOnClickListener { CarPlayer.togglePause() }.build())
+            if (CarPlayer.isVideo) strip.addAction(Action.Builder().setTitle(if (CarPlayer.fill) "Fit" else "Fill")
+                .setOnClickListener { CarPlayer.toggleFill() }.build())
+            strip.addAction(Action.Builder().setTitle("Stop")
+                .setOnClickListener { CarPlayer.stop() }.build())
+        } else if (ProjectionHolder.isCapturing) {
             strip.addAction(Action.Builder().setTitle("Stop")
                 .setOnClickListener { AutoMirrorService.stop(carContext) }.build())
         } else {
@@ -59,7 +73,11 @@ class MirrorScreen(carContext: CarContext) : Screen(carContext) {
         }
 
         val builder = NavigationTemplate.Builder().setActionStrip(strip.build())
-        if (!ProjectionHolder.isCapturing) {
+        // The pan button lets the driver scroll a web page on the car screen.
+        if (playing && !CarPlayer.isVideo && carContext.carAppApiLevel >= CarAppApiLevels.LEVEL_2) {
+            builder.setMapActionStrip(ActionStrip.Builder().addAction(Action.PAN).build())
+        }
+        if (!playing && !ProjectionHolder.isCapturing) {
             // Shown over the empty surface until the phone starts sharing.
             builder.setNavigationInfo(
                 MessageInfo.Builder("Start on your phone").build()

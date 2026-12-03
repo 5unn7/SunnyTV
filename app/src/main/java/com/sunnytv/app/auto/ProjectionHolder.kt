@@ -1,8 +1,5 @@
 package com.sunnytv.app.auto
 
-import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Typeface
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.projection.MediaProjection
@@ -14,7 +11,8 @@ import android.view.Surface
  * the car's drawing surface ([attachSurface]). When both exist, the phone's
  * picture goes straight onto the car surface, letterboxed, with no encoding.
  *
- * [setPaused] cuts the picture and shows a privacy card instead, for example
+ * [setPaused] cuts the picture and shows a privacy card instead (drawn by
+ * [CarPlayer]), for example
  * while a chat app is open on the phone.
  */
 object ProjectionHolder {
@@ -45,12 +43,24 @@ object ProjectionHolder {
     @Synchronized fun attachSurface(s: Surface?, w: Int, h: Int, densityDpi: Int) {
         surface = s; width = w; height = h; dpi = densityDpi
         update()
+        CarPlayer.onCarSurface(s, w, h, densityDpi)
     }
 
     @Synchronized fun detachSurface() {
         surface = null
         display?.surface = null
+        CarPlayer.onCarSurface(null, 0, 0, 0)
         notifyListeners()
+    }
+
+    /** True while the SunnyTV car player owns the car screen; mirroring steps aside. */
+    private var playerActive = false
+
+    @Synchronized fun setPlayerActive(value: Boolean) {
+        if (playerActive == value) return
+        playerActive = value
+        if (value) display?.surface = null
+        update()
     }
 
     @Synchronized fun setPaused(value: Boolean) {
@@ -60,13 +70,15 @@ object ProjectionHolder {
     }
 
     private fun update() {
+        if (playerActive) { notifyListeners(); return }
         val p = projection
         val s = surface
         if (p != null && s != null && width > 0 && height > 0) {
             if (paused) {
                 display?.surface = null
-                drawCard(s, "Paused for privacy", "Chats stay on your phone")
+                CarPlayer.showCard("Paused for privacy", "Chats stay on your phone")
             } else {
+                CarPlayer.hideCard()
                 val d = display
                 if (d == null) {
                     // Android 14+: one VirtualDisplay per projection token, so we keep
@@ -80,38 +92,11 @@ object ProjectionHolder {
                     d.surface = s
                 }
             }
-        } else if (s != null && p == null) {
+        } else if (p == null) {
             display?.release(); display = null
-            drawCard(s, "Start on your phone", null)
+            CarPlayer.hideCard()
         }
         notifyListeners()
-    }
-
-    /** Draws a calm full-screen card on the car surface. */
-    private fun drawCard(s: Surface, title: String, note: String?) {
-        runCatching {
-            val c = s.lockCanvas(null)
-            try {
-                c.drawColor(Color.rgb(14, 14, 16))
-                val cx = c.width / 2f
-                val cy = c.height / 2f
-                val big = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.rgb(244, 244, 242); textAlign = Paint.Align.CENTER
-                    textSize = c.height * 0.06f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                }
-                val small = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.rgb(140, 140, 147); textAlign = Paint.Align.CENTER
-                    textSize = c.height * 0.035f
-                }
-                val sun = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(255, 138, 61) }
-                val r = c.height * 0.05f
-                c.drawArc(cx - r, cy - r * 3.2f, cx + r, cy - r * 1.2f, 180f, 180f, true, sun)
-                c.drawText(title, cx, cy + big.textSize * 0.4f, big)
-                if (note != null) c.drawText(note, cx, cy + big.textSize * 0.4f + small.textSize * 1.8f, small)
-            } finally {
-                s.unlockCanvasAndPost(c)
-            }
-        }
     }
 
     private fun notifyListeners() = listeners.toList().forEach { it() }
