@@ -52,6 +52,7 @@ import com.sunnytv.app.install.Adb
 import com.sunnytv.app.install.PairingService
 import com.sunnytv.app.install.PlayInstall
 import com.sunnytv.app.auto.CarPlayer
+import com.sunnytv.app.auto.Landscape
 import com.sunnytv.app.auto.ProjectionHolder
 import com.sunnytv.app.privacy.ForegroundWatcher
 import com.sunnytv.app.ui.Brand
@@ -79,6 +80,10 @@ class MainActivity : ComponentActivity() {
     private var carConnected by mutableStateOf(false)
     private var fill by mutableStateOf(true)
     private var isVideoPlaying by mutableStateOf(false)
+    /** Turn the phone sideways while mirroring so the car screen is filled. */
+    private var landscapeWanted by mutableStateOf(true)
+    private var rotateAccess by mutableStateOf(false)
+    private var rotateBannerDismissed by mutableStateOf(false)
 
     private val playerChanged: () -> Unit = {
         runOnUiThread {
@@ -114,6 +119,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         wholeScreen = prefs.getBoolean("whole_screen", false)
         muteWanted = prefs.getBoolean("mute_notifications", false)
+        landscapeWanted = Landscape.wanted(this)
         CarPlayer.init(this)
         CarPlayer.listeners.add(playerChanged)
         PairingService.listeners.add(pairingChanged)
@@ -239,6 +245,8 @@ class MainActivity : ComponentActivity() {
         adbPaired = PairingService.isPaired(this)
         // Came back from granting access mid-cast: apply the mute now.
         if (casting && muting) AutoMirrorService.setMute(this, true)
+        rotateAccess = Landscape.canApply(this)
+        if (casting) Landscape.apply(this) else if (!AutoMirrorService.running) Landscape.restore(this)
     }
 
     private fun setMute(on: Boolean) {
@@ -248,6 +256,16 @@ class MainActivity : ComponentActivity() {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
         } else if (casting) {
             AutoMirrorService.setMute(this, on)
+        }
+    }
+
+    private fun setLandscape(on: Boolean) {
+        landscapeWanted = on
+        Landscape.setWanted(this, on)
+        when {
+            on && !rotateAccess -> runCatching { startActivity(Landscape.grantIntent(this)) }
+            on && casting -> Landscape.apply(this)
+            !on -> Landscape.restore(this)
         }
     }
 
@@ -549,12 +567,18 @@ class MainActivity : ComponentActivity() {
                     muting -> "Notifications are muted"
                     else -> "Notifications can show on the car"
                 }, color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
-            if (mirroring && whole && !muting && !muteBannerDismissed) {
+            if (mirroring && landscapeWanted && !rotateAccess && !rotateBannerDismissed) {
+                Spacer(Modifier.height(24.dp))
+                RotateBanner()
+            } else if (mirroring && whole && !muting && !muteBannerDismissed) {
                 Spacer(Modifier.height(24.dp))
                 MuteBanner()
             }
         }
-        if (!mirroring) {
+        if (mirroring) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { FillButton() }
+            Spacer(Modifier.height(16.dp))
+        } else {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                 OutlinedButton(
                     onClick = { CarPlayer.togglePause() }, modifier = Modifier.size(56.dp),
@@ -565,15 +589,7 @@ class MainActivity : ComponentActivity() {
                 }
                 if (isVideoPlaying) {
                     Spacer(Modifier.width(12.dp))
-                    OutlinedButton(
-                        onClick = { CarPlayer.toggleFill() }, modifier = Modifier.height(56.dp),
-                        shape = RoundedCornerShape(28.dp), border = BorderStroke(1.dp, Brand.Line),
-                    ) {
-                        Icon(painterResource(if (fill) R.drawable.ic_ms_fit_screen else R.drawable.ic_ms_fullscreen),
-                            null, tint = Brand.Ink, modifier = Modifier.size(22.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (fill) "Fit" else "Fill", color = Brand.Ink)
-                    }
+                    FillButton()
                 }
             }
             Spacer(Modifier.height(16.dp))
@@ -595,6 +611,39 @@ class MainActivity : ComponentActivity() {
         uncheckedThumbColor = Brand.Muted, uncheckedTrackColor = Brand.Raised,
         uncheckedBorderColor = Brand.Line,
     )
+
+    @Composable
+    private fun FillButton() {
+        OutlinedButton(
+            onClick = { CarPlayer.toggleFill() }, modifier = Modifier.height(56.dp),
+            shape = RoundedCornerShape(28.dp), border = BorderStroke(1.dp, Brand.Line),
+        ) {
+            Icon(painterResource(if (fill) R.drawable.ic_ms_fit_screen else R.drawable.ic_ms_fullscreen),
+                null, tint = Brand.Ink, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(if (fill) "Fit" else "Fill", color = Brand.Ink)
+        }
+    }
+
+    @Composable
+    private fun RotateBanner() {
+        Row(
+            Modifier.fillMaxWidth().background(Brand.Raised, RoundedCornerShape(16.dp))
+                .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Fill the car screen", style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f))
+            Button(
+                onClick = { runCatching { startActivity(Landscape.grantIntent(this@MainActivity)) } },
+                shape = RoundedCornerShape(12.dp), modifier = Modifier.height(40.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Brand.Sun, contentColor = Brand.Ground),
+            ) { Text("Allow") }
+            IconButton(onClick = { rotateBannerDismissed = true }) {
+                Icon(painterResource(R.drawable.ic_ms_close), "Dismiss", tint = Brand.Muted, modifier = Modifier.size(20.dp))
+            }
+        }
+    }
 
     @Composable
     private fun MuteBanner() {
@@ -673,6 +722,14 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.padding(end = 8.dp))
                     else Icon(painterResource(R.drawable.ic_ms_chevron_right), null, tint = Brand.Muted,
                         modifier = Modifier.padding(end = 8.dp))
+                }
+            }
+
+            SettingsGroup("Car screen") {
+                SettingsRow(R.drawable.ic_ms_screen_rotation, "Landscape while mirroring",
+                    sub = if (landscapeWanted && !rotateAccess) "Needs permission" else null,
+                    onClick = if (landscapeWanted && !rotateAccess) ({ setLandscape(true) }) else null) {
+                    Switch(checked = landscapeWanted && rotateAccess, onCheckedChange = ::setLandscape, colors = switchColors())
                 }
             }
 

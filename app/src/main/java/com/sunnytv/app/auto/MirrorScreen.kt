@@ -26,7 +26,8 @@ import com.sunnytv.app.MainActivity
  */
 class MirrorScreen(carContext: CarContext) : Screen(carContext) {
 
-    private val refresh: () -> Unit = { safe { invalidate() } }
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private val refresh: () -> Unit = { main.post { safe { invalidate() } } }
 
     /** Car callbacks must never throw: Android Auto ends the app with "unexpected error". */
     private fun safe(block: () -> Unit) {
@@ -91,6 +92,9 @@ class MirrorScreen(carContext: CarContext) : Screen(carContext) {
             })
             strip.addAction(iconAction(R.drawable.ic_ms_stop) { CarPlayer.stop() })
         } else if (ProjectionHolder.isCapturing) {
+            strip.addAction(iconAction(if (CarPlayer.fill) R.drawable.ic_ms_fit_screen else R.drawable.ic_ms_fullscreen) {
+                CarPlayer.toggleFill()
+            })
             strip.addAction(iconAction(R.drawable.ic_ms_stop) { AutoMirrorService.stop(carContext) })
         } else {
             strip.addAction(Action.Builder().setTitle("Start").setOnClickListener { openPhoneApp() }.build())
