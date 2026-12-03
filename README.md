@@ -27,6 +27,11 @@ gives an app the full car surface. `auto/ProjectionHolder` points a mirrored `Vi
 that surface, so there is no encoding and almost no lag. Phone audio plays through the car as usual.
 Touch on the car screen is not passed to the phone yet.
 
+### Privacy
+- **One app (default, Android 14+):** the system picker shares a single app, so notifications and the status bar never reach the car. If that app is covered or closed, the car screen pauses.
+- **Whole screen:** Do Not Disturb (alarms only) turns on while casting and is restored on stop. Needs Do Not Disturb access once.
+- **Chats never cast:** with Usage access allowed, SunnyTV watches which app is on top. A chat app (WhatsApp, Messages, Telegram, Signal and others, plus any SMS app) pauses the car screen with a privacy card until you leave it. See `privacy/`.
+
 Test without a car: Android's Desktop Head Unit (DHU) from the SDK Manager ("Android Auto Desktop Head Unit
 Emulator") shows the Android Auto screen on your computer with the phone plugged in over USB.
 

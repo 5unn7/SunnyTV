@@ -53,7 +53,7 @@ class MirrorScreen(carContext: CarContext) : Screen(carContext) {
             strip.addAction(Action.Builder().setTitle("Stop")
                 .setOnClickListener { AutoMirrorService.stop(carContext) }.build())
         } else {
-            strip.addAction(Action.Builder().setTitle("Start on phone")
+            strip.addAction(Action.Builder().setTitle("Start")
                 .setBackgroundColor(CarColor.PRIMARY)
                 .setOnClickListener { openPhoneApp() }.build())
         }
@@ -62,9 +62,7 @@ class MirrorScreen(carContext: CarContext) : Screen(carContext) {
         if (!ProjectionHolder.isCapturing) {
             // Shown over the empty surface until the phone starts sharing.
             builder.setNavigationInfo(
-                MessageInfo.Builder("SunnyTV is ready")
-                    .setText("Open SunnyTV on your phone and tap Mirror to Android Auto. Use only when parked.")
-                    .build()
+                MessageInfo.Builder("Start on your phone").build()
             )
         }
         return builder.build()

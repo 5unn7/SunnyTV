@@ -2,178 +2,285 @@ package com.sunnytv.app
 
 import android.Manifest
 import android.app.Activity
+import android.app.NotificationManager
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.sunnytv.app.auto.AutoMirrorService
-import com.sunnytv.app.net.Discovery
-import com.sunnytv.app.receiver.ReceiverActivity
-import com.sunnytv.app.sender.ScreenCaptureService
+import com.sunnytv.app.auto.ProjectionHolder
+import com.sunnytv.app.privacy.ForegroundWatcher
+import com.sunnytv.app.ui.Brand
+import com.sunnytv.app.ui.SunnyTheme
 
-/** Same app on phone and head unit: the user picks Send or Receive. */
+/** Phone app: cast to Android Auto, with privacy on by default. */
 class MainActivity : ComponentActivity() {
-
-    private lateinit var discovery: Discovery
-    private val cars = mutableStateListOf<Car>()
-    private var pending: Car? = null
-    private var pendingCode = 0
-
-    data class Car(val name: String, val host: String)
-
-    companion object { const val EXTRA_START_AUTO = "start_auto" }
-
-    private val captureConsent = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { res ->
-        val car = pending ?: return@registerForActivityResult
-        if (res.resultCode == Activity.RESULT_OK && res.data != null) {
-            prefs.edit().putString("last_host", car.host).putInt("last_code", pendingCode).apply()
-            ScreenCaptureService.start(this, res.resultCode, res.data!!, car.host, pendingCode)
-        }
-    }
-
-    private val autoConsent = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { res ->
-        if (res.resultCode == Activity.RESULT_OK && res.data != null) {
-            AutoMirrorService.start(this, res.resultCode, res.data!!)
-        }
-    }
-
-    /** Mirror this phone onto Android Auto (sideloaded builds with AA developer mode). */
-    private fun startAutoMirror() {
-        if (com.sunnytv.app.auto.ProjectionHolder.isCapturing) return // already mirroring
-        if (android.os.Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
-        }
-        val mpm = getSystemService(MediaProjectionManager::class.java)
-        autoConsent.launch(mpm.createScreenCaptureIntent())
-    }
-
-    private val permissions = registerForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { askCaptureConsent() }
 
     private val prefs by lazy { getSharedPreferences("sunnytv", MODE_PRIVATE) }
 
+    private var casting by mutableStateOf(false)
+    private var usageAccess by mutableStateOf(false)
+    private var wholeScreen by mutableStateOf(false)
+
+    /** Android 14+ can share a single app; older phones share the whole screen. */
+    private val canShareOneApp = Build.VERSION.SDK_INT >= 34
+
+    private val consent = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (res.resultCode == Activity.RESULT_OK && res.data != null) {
+            AutoMirrorService.start(this, res.resultCode, res.data!!, wholeScreen || !canShareOneApp)
+            casting = true
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        discovery = Discovery(this)
+        wholeScreen = prefs.getBoolean("whole_screen", false)
         val fromCar = intent?.getBooleanExtra(EXTRA_START_AUTO, false) == true
 
-        // A device set up as a receiver opens straight into receive mode (auto-start in the car).
-        if (prefs.getString("mode", null) == "receive" && !fromCar) {
-            startActivity(Intent(this, ReceiverActivity::class.java)); finish(); return
-        }
-
         setContent {
-            MaterialTheme {
-                var acceptedNotice by remember { mutableStateOf(prefs.getBoolean("notice_ok", false)) }
-                var mode by remember { mutableStateOf(prefs.getString("mode", null)) }
+            SunnyTheme {
+                var accepted by remember { mutableStateOf(prefs.getBoolean("notice_ok", false)) }
+                var page by remember { mutableStateOf("home") }
+                BackHandler(enabled = page == "help") { page = "home" }
                 Surface(Modifier.fillMaxSize()) {
                     when {
-                        !acceptedNotice -> SafetyNotice {
-                            prefs.edit().putBoolean("notice_ok", true).apply(); acceptedNotice = true
-                        }
-                        mode == null -> ModePicker(
-                            onSend = { prefs.edit().putString("mode", "send").apply(); mode = "send" },
-                            onReceive = {
-                                prefs.edit().putString("mode", "receive").apply()
-                                startActivity(Intent(this, ReceiverActivity::class.java)); finish()
-                            })
-                        else -> SendScreen()
+                        !accepted -> Notice { prefs.edit().putBoolean("notice_ok", true).apply(); accepted = true }
+                        page == "help" -> Help(onBack = { page = "home" })
+                        else -> Home(onHelp = { page = "help" })
                     }
                 }
             }
         }
-        if (fromCar && prefs.getBoolean("notice_ok", false)) startAutoMirror()
+        if (fromCar && prefs.getBoolean("notice_ok", false)) startCasting()
     }
 
-    override fun onStart() {
-        super.onStart()
-        cars.clear()
-        discovery.browse { name, host, _ ->
-            runOnUiThread { if (cars.none { it.host == host }) cars.add(Car(name, host)) }
+    override fun onResume() {
+        super.onResume()
+        casting = AutoMirrorService.running && ProjectionHolder.isCapturing
+        usageAccess = ForegroundWatcher.hasAccess(this)
+    }
+
+    private fun startCasting() {
+        if (ProjectionHolder.isCapturing) return
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
-    }
-
-    override fun onStop() { discovery.stop(); super.onStop() }
-
-    private fun connect(car: Car, code: Int) {
-        pending = car; pendingCode = code
-        val perms = buildList {
-            add(Manifest.permission.RECORD_AUDIO) // for car audio; video still works if denied
-            if (android.os.Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+        val whole = wholeScreen || !canShareOneApp
+        if (whole && !getSystemService(NotificationManager::class.java).isNotificationPolicyAccessGranted) {
+            // Needed once so Do Not Disturb can keep notifications off the car screen.
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+            return
         }
-        permissions.launch(perms.toTypedArray())
-    }
-
-    private fun askCaptureConsent() {
         val mpm = getSystemService(MediaProjectionManager::class.java)
-        captureConsent.launch(mpm.createScreenCaptureIntent())
+        val i = if (Build.VERSION.SDK_INT >= 34) mpm.createScreenCaptureIntent(
+            if (whole) MediaProjectionConfig.createConfigForDefaultDisplay()
+            else MediaProjectionConfig.createConfigForUserChoice()
+        ) else mpm.createScreenCaptureIntent()
+        consent.launch(i)
+    }
+
+    private fun stopCasting() {
+        AutoMirrorService.stop(this)
+        casting = false
+    }
+
+    private fun openAndroidAutoSettings() {
+        val gearhead = "com.google.android.projection.gearhead"
+        val launch = packageManager.getLaunchIntentForPackage(gearhead)
+            ?: Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$gearhead"))
+        runCatching { startActivity(launch) }
     }
 
     @Composable
-    private fun SafetyNotice(onOk: () -> Unit) {
-        Column(Modifier.padding(32.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text("Before you start", style = MaterialTheme.typography.headlineMedium)
-            Text("SunnyTV shows your phone on the car screen. Watch only when the car is parked, " +
-                "or let passengers use it. Never watch while driving.")
-            Button(onClick = onOk) { Text("I understand") }
+    private fun Notice(onOk: () -> Unit) {
+        Column(Modifier.fillMaxSize().padding(24.dp).padding(top = 48.dp)) {
+            Wordmark()
+            Spacer(Modifier.weight(1f))
+            Text("Watch only when parked.", style = MaterialTheme.typography.headlineMedium)
+            Spacer(Modifier.height(32.dp))
+            PrimaryButton("Continue", onOk)
         }
     }
 
     @Composable
-    private fun ModePicker(onSend: () -> Unit, onReceive: () -> Unit) {
-        Column(Modifier.fillMaxSize().padding(32.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
-            horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("Where is SunnyTV installed?", style = MaterialTheme.typography.headlineSmall)
-            Button(onClick = onSend, Modifier.fillMaxWidth()) { Text("On my phone (send)") }
-            OutlinedButton(onClick = onReceive, Modifier.fillMaxWidth()) { Text("On the car screen (receive)") }
-        }
-    }
-
-    @Composable
-    private fun SendScreen() {
-        var code by remember { mutableStateOf(prefs.getInt("last_code", 0).takeIf { it != 0 }?.toString() ?: "") }
-        val lastHost = prefs.getString("last_host", null)
-        Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Cast to your car", style = MaterialTheme.typography.headlineSmall)
-            Button(onClick = { startAutoMirror() }, Modifier.fillMaxWidth()) {
-                Text("Mirror to Android Auto")
+    private fun Home(onHelp: () -> Unit) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 24.dp).padding(top = 40.dp, bottom = 28.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Wordmark()
+                Spacer(Modifier.weight(1f))
+                OutlinedButton(
+                    onClick = onHelp, shape = CircleShape, modifier = Modifier.size(44.dp),
+                    contentPadding = PaddingValues(0.dp), border = BorderStroke(1.dp, Brand.Line),
+                ) { Text("?", color = Brand.Ink, fontSize = 18.sp) }
             }
-            Text("Needs Android Auto developer mode with Unknown sources on.",
-                style = MaterialTheme.typography.bodySmall)
-            HorizontalDivider()
-            Text("Or cast to a SunnyTV head unit on Wi-Fi", style = MaterialTheme.typography.titleMedium)
-            OutlinedTextField(value = code, onValueChange = { code = it.filter(Char::isDigit).take(4) },
-                label = { Text("Pairing code on the car screen") })
-            Text(if (cars.isEmpty()) "Looking for SunnyTV car screens on this Wi-Fi..." else "Tap your car:")
-            LazyColumn {
-                items(cars) { car ->
-                    val last = car.host == lastHost
-                    ListItem(
-                        headlineContent = { Text(car.name) },
-                        supportingContent = { Text(if (last) "${car.host} · last used" else car.host) },
-                        modifier = Modifier.clickable(enabled = code.length == 4) { connect(car, code.toInt()) })
+
+            Column(
+                Modifier.weight(1f).fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                if (casting) {
+                    Box(Modifier.size(72.dp).background(Brand.Sun.copy(alpha = 0.14f), CircleShape),
+                        contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(14.dp).background(Brand.Sun, CircleShape))
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Text("Casting", style = MaterialTheme.typography.headlineSmall)
+                    Spacer(Modifier.height(6.dp))
+                    Text(if (wholeScreen || !canShareOneApp) "Notifications are silenced"
+                         else "Notifications stay on your phone",
+                        color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
+                } else {
+                    Button(
+                        onClick = { startCasting() }, shape = CircleShape,
+                        modifier = Modifier.size(168.dp).semantics { contentDescription = "Cast to car" },
+                        colors = ButtonDefaults.buttonColors(containerColor = Brand.Sun, contentColor = Brand.Ground),
+                    ) { CastGlyph() }
+                    Spacer(Modifier.height(20.dp))
+                    Text("Cast to car", style = MaterialTheme.typography.headlineSmall)
                 }
             }
-            if (!ProStatus.isPro) Text("Free: ${ProStatus.FREE_SESSION_MINUTES}-minute sessions with a watermark. " +
-                "Pro removes both and unlocks 1080p.", style = MaterialTheme.typography.bodySmall)
+
+            if (casting) {
+                PrimaryButton("Stop", ::stopCasting, light = true)
+            } else {
+                if (canShareOneApp) {
+                    Segmented(
+                        left = "One app", right = "Whole screen", rightSelected = wholeScreen,
+                    ) { whole ->
+                        wholeScreen = whole
+                        prefs.edit().putBoolean("whole_screen", whole).apply()
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+                if (!usageAccess) {
+                    TextButton(
+                        onClick = { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Allow Usage access to keep chats private", color = Brand.Sun) }
+                }
+            }
         }
     }
+
+    @Composable
+    private fun Help(onBack: () -> Unit) {
+        val steps = listOf(
+            buildAnnotatedString { append("Open Android Auto settings") },
+            buildAnnotatedString { append("Tap "); bold("Version"); append(" 10 times, then "); bold("OK") },
+            buildAnnotatedString { append("Menu > "); bold("Developer settings") },
+            buildAnnotatedString { append("Turn on "); bold("Unknown sources") },
+            buildAnnotatedString { append("Reconnect your car. SunnyTV appears in the app bar.") },
+        )
+        Column(Modifier.fillMaxSize().padding(horizontal = 24.dp).padding(top = 36.dp, bottom = 28.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onBack, modifier = Modifier.offset(x = (-12).dp)) {
+                    Text("Back", color = Brand.Ink)
+                }
+            }
+            Text("Set up Android Auto", style = MaterialTheme.typography.headlineSmall)
+            Spacer(Modifier.height(24.dp))
+            steps.forEachIndexed { i, step ->
+                Row(Modifier.padding(bottom = 18.dp), verticalAlignment = Alignment.Top) {
+                    Box(Modifier.size(28.dp).background(Brand.Raised, CircleShape), contentAlignment = Alignment.Center) {
+                        Text("${i + 1}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Text(step, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 3.dp))
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            PrimaryButton("Open Android Auto settings", ::openAndroidAutoSettings)
+        }
+    }
+
+    private fun androidx.compose.ui.text.AnnotatedString.Builder.bold(s: String) =
+        withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(s) }
+
+    @Composable
+    private fun Wordmark() {
+        Text(buildAnnotatedString {
+            append("sunny")
+            withStyle(SpanStyle(color = Brand.Sun)) { append("tv") }
+        }, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp)
+    }
+
+    @Composable
+    private fun PrimaryButton(label: String, onClick: () -> Unit, light: Boolean = false) {
+        Button(
+            onClick = onClick, modifier = Modifier.fillMaxWidth().height(56.dp),
+            shape = RoundedCornerShape(28.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (light) Brand.Ink else Brand.Sun, contentColor = Brand.Ground),
+        ) { Text(label, style = MaterialTheme.typography.labelLarge) }
+    }
+
+    @Composable
+    private fun Segmented(left: String, right: String, rightSelected: Boolean, onChange: (Boolean) -> Unit) {
+        Row(Modifier.fillMaxWidth().background(Brand.Raised, RoundedCornerShape(16.dp)).padding(4.dp)) {
+            listOf(false to left, true to right).forEach { (isRight, label) ->
+                val on = isRight == rightSelected
+                Button(
+                    onClick = { onChange(isRight) },
+                    modifier = Modifier.weight(1f).height(44.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (on) Brand.Ink else Brand.Raised,
+                        contentColor = if (on) Brand.Ground else Brand.Muted),
+                    elevation = null,
+                ) { Text(label, style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp)) }
+            }
+        }
+    }
+
+    /** Cast glyph: screen corner with signal arcs. */
+    @Composable
+    private fun CastGlyph() {
+        Canvas(Modifier.size(56.dp)) {
+            val w = size.width
+            val stroke = Stroke(width = w * 0.075f)
+            val c = Brand.Ground
+            drawRoundRect(c, topLeft = Offset(w * 0.12f, w * 0.18f), size = Size(w * 0.76f, w * 0.58f),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.08f), style = stroke)
+            listOf(0.12f, 0.26f, 0.40f).forEach { r ->
+                drawArc(c, startAngle = 270f, sweepAngle = 90f, useCenter = false,
+                    topLeft = Offset(w * 0.12f - w * r, w * 0.88f - w * r), size = Size(w * r * 2, w * r * 2),
+                    style = stroke)
+            }
+        }
+    }
+
+    companion object { const val EXTRA_START_AUTO = "start_auto" }
 }
