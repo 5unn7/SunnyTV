@@ -56,6 +56,7 @@ class MainActivity : ComponentActivity() {
     private var muteWanted by mutableStateOf(false)
     private var dndAccess by mutableStateOf(false)
     private val muting get() = muteWanted && dndAccess
+    private var muteBannerDismissed by mutableStateOf(false)
     private var wholeScreen by mutableStateOf(false)
     private var update by mutableStateOf<Updater.Release?>(null)
     private var updating by mutableStateOf(false)
@@ -160,6 +161,18 @@ class MainActivity : ComponentActivity() {
         casting = AutoMirrorService.running && ProjectionHolder.isCapturing
         usageAccess = ForegroundWatcher.hasAccess(this)
         dndAccess = getSystemService(NotificationManager::class.java).isNotificationPolicyAccessGranted
+        // Came back from granting access mid-cast: apply the mute now.
+        if (casting && muting) AutoMirrorService.setMute(this, true)
+    }
+
+    private fun setMute(on: Boolean) {
+        muteWanted = on
+        prefs.edit().putBoolean("mute_notifications", on).apply()
+        if (on && !dndAccess) {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+        } else if (casting) {
+            AutoMirrorService.setMute(this, on)
+        }
     }
 
     private fun startCasting() {
@@ -297,6 +310,10 @@ class MainActivity : ComponentActivity() {
                         else -> "Notifications can show on the car"
                     },
                     color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
+                if ((wholeScreen || !canShareOneApp) && !muting && !muteBannerDismissed) {
+                    Spacer(Modifier.height(24.dp))
+                    MuteBanner()
+                }
             } else {
                 Button(
                     onClick = { startCasting() }, shape = CircleShape,
@@ -329,13 +346,7 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.weight(1f))
                     Switch(
                         checked = muting,
-                        onCheckedChange = { on ->
-                            muteWanted = on
-                            prefs.edit().putBoolean("mute_notifications", on).apply()
-                            if (on && !dndAccess) {
-                                startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
-                            }
-                        },
+                        onCheckedChange = ::setMute,
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Brand.Ground, checkedTrackColor = Brand.Sun,
                             uncheckedThumbColor = Brand.Muted, uncheckedTrackColor = Brand.Raised,
@@ -351,6 +362,27 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Allow Usage access to keep chats private", color = Brand.Sun) }
             }
+        }
+    }
+
+    @Composable
+    private fun MuteBanner() {
+        Row(
+            Modifier.fillMaxWidth().background(Brand.Raised, RoundedCornerShape(16.dp))
+                .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Keep notifications off the car", style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f))
+            Button(
+                onClick = { setMute(true) },
+                shape = RoundedCornerShape(12.dp), modifier = Modifier.height(40.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Brand.Sun, contentColor = Brand.Ground),
+            ) { Text("Mute") }
+            TextButton(
+                onClick = { muteBannerDismissed = true },
+                modifier = Modifier.semantics { contentDescription = "Dismiss" },
+            ) { Text("✕", color = Brand.Muted) }
         }
     }
 

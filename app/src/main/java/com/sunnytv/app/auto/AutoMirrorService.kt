@@ -29,6 +29,12 @@ class AutoMirrorService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) { stopSelf(); return START_NOT_STICKY }
+        if (intent?.action == ACTION_MUTE) {
+            if (ProjectionHolder.isCapturing) {
+                if (intent.getBooleanExtra(EXTRA_MUTE, false)) silenceNotifications() else restoreNotifications()
+            }
+            return START_NOT_STICKY
+        }
         startForegroundNotice()
         CarPlayer.init(this)
 
@@ -107,6 +113,7 @@ class AutoMirrorService : Service() {
         private const val CHANNEL = "casting_auto"
         private const val NOTIF_ID = 2
         const val ACTION_STOP = "com.sunnytv.app.AUTO_STOP"
+        private const val ACTION_MUTE = "com.sunnytv.app.AUTO_MUTE"
         private const val EXTRA_RESULT_CODE = "resultCode"
         private const val EXTRA_DATA = "data"
         private const val EXTRA_WHOLE_SCREEN = "wholeScreen"
@@ -124,6 +131,13 @@ class AutoMirrorService : Service() {
                     .putExtra(EXTRA_WHOLE_SCREEN, wholeScreen)
                     .putExtra(EXTRA_MUTE, mute)
             )
+        }
+
+        /** Turn Do Not Disturb on or off during a running cast. */
+        fun setMute(ctx: Context, on: Boolean) {
+            if (!running) return
+            ctx.startService(Intent(ctx, AutoMirrorService::class.java)
+                .setAction(ACTION_MUTE).putExtra(EXTRA_MUTE, on))
         }
 
         fun stop(ctx: Context) {
