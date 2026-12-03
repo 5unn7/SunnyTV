@@ -59,3 +59,13 @@ Written without an Android SDK in the authoring environment, so the first Androi
 - Auto-reconnect on boot (BOOT_COMPLETED on head unit, saved host on phone)
 - AAC audio and A/V sync, adaptive bitrate
 - Touch control (Accessibility service), link casting, web receiver, Android Auto parked video
+
+## Showing in Android Auto (17.x and newer)
+
+Android Auto now lists Car App Library apps only when Android records them as installed
+from Google Play. Unknown sources no longer covers them. SunnyTV handles this itself:
+Settings > Show in Android Auto reinstalls SunnyTV through the system installer with
+Play as the installer name. If the phone drops that mark, SunnyTV pairs once with
+Wireless debugging (Android 15+) and launches the installer as the shell user, like
+UnknownAuto does with Shizuku. In-app updates use the same route.
+Credits: UnknownAuto (MIT) for the install approach, libadb-android (Apache-2.0).

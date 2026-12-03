@@ -21,6 +21,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,6 +48,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sunnytv.app.auto.AutoMirrorService
+import com.sunnytv.app.install.Adb
+import com.sunnytv.app.install.PairingService
+import com.sunnytv.app.install.PlayInstall
 import com.sunnytv.app.auto.CarPlayer
 import com.sunnytv.app.auto.ProjectionHolder
 import com.sunnytv.app.privacy.ForegroundWatcher
@@ -110,6 +116,7 @@ class MainActivity : ComponentActivity() {
         muteWanted = prefs.getBoolean("mute_notifications", false)
         CarPlayer.init(this)
         CarPlayer.listeners.add(playerChanged)
+        PairingService.listeners.add(pairingChanged)
         handleShare(intent)
         val fromCar = intent?.getBooleanExtra(EXTRA_START_AUTO, false) == true
 
@@ -117,12 +124,14 @@ class MainActivity : ComponentActivity() {
             SunnyTheme {
                 var accepted by remember { mutableStateOf(prefs.getBoolean("notice_ok", false)) }
                 var page by remember { mutableStateOf("home") }
-                BackHandler(enabled = page == "help") { page = "home" }
+                BackHandler(enabled = page != "home") { page = if (page == "help-from-settings") "settings" else "home" }
                 Surface(Modifier.fillMaxSize()) {
                     when {
                         !accepted -> Notice { prefs.edit().putBoolean("notice_ok", true).apply(); accepted = true }
                         page == "help" -> Help(onBack = { page = "home" })
-                        else -> Home(onHelp = { page = "help" })
+                        page == "help-from-settings" -> Help(onBack = { page = "settings" })
+                        page == "settings" -> SettingsScreen(onBack = { page = "home" }, onHelp = { page = "help-from-settings" })
+                        else -> Home(onHelp = { page = "help" }, onSettings = { page = "settings" })
                     }
                 }
             }
@@ -138,7 +147,61 @@ class MainActivity : ComponentActivity() {
     private fun installUpdate(r: Updater.Release) {
         if (Updater.needsInstallPermission(this)) { Updater.openInstallPermission(this); return }
         updating = true
-        Updater.downloadAndInstall(this, r)
+        Updater.download(this, r) { file -> installForAuto(file) }
+    }
+
+    // --- Show in Android Auto -------------------------------------------------
+
+    private var autoMarked by mutableStateOf(false)
+    private var autoTried by mutableStateOf(false)
+    private var adbPaired by mutableStateOf(false)
+    private var autoBusy by mutableStateOf<String?>(null)
+    private var autoError by mutableStateOf<String?>(null)
+    private val pairingChanged: () -> Unit = { runOnUiThread { adbPaired = PairingService.isPaired(this) } }
+
+    /**
+     * Installs [apk] (or SunnyTV itself) so Android records it as from Play: over
+     * Wireless debugging when paired (Android 15+), else through the app path.
+     */
+    private fun installForAuto(apk: java.io.File? = null, viaShell: Boolean = adbPaired && PlayInstall.shellSupported) {
+        if (!viaShell && Updater.needsInstallPermission(this)) { Updater.openInstallPermission(this); return }
+        autoError = null
+        autoBusy = "Preparing"
+        thread(name = "sunny-install") {
+            runCatching { if (apk != null) PlayInstall.stage(this, apk) else PlayInstall.stageSelf(this) }
+                .onFailure { runOnUiThread { autoBusy = null; updating = false; autoError = "Couldn't prepare the install" } }
+                .onSuccess {
+                    if (viaShell) {
+                        val cmd = PlayInstall.shellCommand(this)
+                        val out = cmd?.let { Adb.shell(this, it) }
+                        runOnUiThread {
+                            autoBusy = null
+                            if (out == null || out.contains("Error")) {
+                                autoError = "Turn on Wireless debugging, then try again"
+                                updating = false
+                            }
+                        }
+                    } else runOnUiThread {
+                        autoBusy = null
+                        autoTried = true
+                        prefs.edit().putBoolean("auto_tried", true).apply()
+                        runCatching { startActivity(PlayInstall.appIntent(this).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                            .onFailure { autoError = "No installer found"; updating = false }
+                    }
+                }
+        }
+    }
+
+    private fun startPairing() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
+        }
+        PairingService.start(this)
+        runCatching {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+                .putExtra(":settings:fragment_args_key", "toggle_adb_wireless"))
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -169,6 +232,9 @@ class MainActivity : ComponentActivity() {
         casting = AutoMirrorService.running && ProjectionHolder.isCapturing
         usageAccess = ForegroundWatcher.hasAccess(this)
         dndAccess = getSystemService(NotificationManager::class.java).isNotificationPolicyAccessGranted
+        autoMarked = PlayInstall.isMarked(this)
+        autoTried = prefs.getBoolean("auto_tried", false)
+        adbPaired = PairingService.isPaired(this)
         // Came back from granting access mid-cast: apply the mute now.
         if (casting && muting) AutoMirrorService.setMute(this, true)
     }
@@ -272,7 +338,7 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun Home(onHelp: () -> Unit) {
+    private fun Home(onHelp: () -> Unit, onSettings: () -> Unit) {
         Column(Modifier.fillMaxSize().padding(horizontal = 20.dp).padding(top = 40.dp, bottom = 24.dp)) {
             update?.let { r ->
                 UpdateBanner(r)
@@ -282,9 +348,14 @@ class MainActivity : ComponentActivity() {
                 Wordmark()
                 Spacer(Modifier.weight(1f))
                 OutlinedButton(
-                    onClick = onHelp, shape = CircleShape, modifier = Modifier.size(40.dp),
+                    onClick = onSettings, shape = CircleShape, modifier = Modifier.size(40.dp),
                     contentPadding = PaddingValues(0.dp), border = BorderStroke(1.dp, Brand.Line),
-                ) { Icon(painterResource(R.drawable.ic_ms_help), "Help", tint = Brand.Ink, modifier = Modifier.size(22.dp)) }
+                ) {
+                    Box {
+                        Icon(painterResource(R.drawable.ic_ms_settings), "Settings", tint = Brand.Ink, modifier = Modifier.size(22.dp))
+                        if (update != null) Box(Modifier.align(Alignment.TopEnd).size(8.dp).background(Brand.Sun, CircleShape))
+                    }
+                }
             }
             Spacer(Modifier.height(16.dp))
             when {
@@ -352,7 +423,7 @@ class MainActivity : ComponentActivity() {
                 style = MaterialTheme.typography.headlineSmall)
             if (!carConnected) {
                 TextButton(onClick = onHelp, contentPadding = PaddingValues(0.dp)) {
-                    Text("Set up Android Auto", color = Brand.Sun)
+                    Text("Show in Android Auto", color = Brand.Sun)
                     Spacer(Modifier.width(4.dp))
                     Icon(painterResource(R.drawable.ic_ms_arrow_forward), null, tint = Brand.Sun, modifier = Modifier.size(18.dp))
                 }
@@ -560,38 +631,230 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private sealed interface UpdateState {
+        data object Idle : UpdateState
+        data object Checking : UpdateState
+        data object UpToDate : UpdateState
+        data object Failed : UpdateState
+    }
+    private var updateState by mutableStateOf<UpdateState>(UpdateState.Idle)
+
+    private fun checkForUpdate() {
+        updateState = UpdateState.Checking
+        thread(name = "sunny-update-check") {
+            val res = Updater.latest(BuildConfig.VERSION_NAME)
+            runOnUiThread {
+                res.onSuccess { r -> update = r; updateState = if (r == null) UpdateState.UpToDate else UpdateState.Idle }
+                    .onFailure { updateState = UpdateState.Failed }
+            }
+        }
+    }
+
     @Composable
-    private fun Help(onBack: () -> Unit) {
-        val steps = listOf(
-            buildAnnotatedString { append("Open Android Auto settings") },
-            buildAnnotatedString { append("Tap "); bold("Version"); append(" 10 times, then "); bold("OK") },
-            buildAnnotatedString { append("Menu > "); bold("Developer settings") },
-            buildAnnotatedString { append("Turn on "); bold("Unknown sources") },
-            buildAnnotatedString { append("Reconnect your car. SunnyTV appears in the app bar.") },
-        )
-        Column(Modifier.fillMaxSize().padding(horizontal = 24.dp).padding(top = 36.dp, bottom = 28.dp)) {
+    private fun SettingsScreen(onBack: () -> Unit, onHelp: () -> Unit) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp).padding(top = 36.dp, bottom = 28.dp),
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack, modifier = Modifier.offset(x = (-12).dp)) {
                     Icon(painterResource(R.drawable.ic_ms_arrow_back), "Back", tint = Brand.Ink)
                 }
             }
-            Text("Set up Android Auto", style = MaterialTheme.typography.headlineSmall)
-            Spacer(Modifier.height(24.dp))
-            steps.forEachIndexed { i, step ->
-                Row(Modifier.padding(bottom = 18.dp), verticalAlignment = Alignment.Top) {
-                    Box(Modifier.size(28.dp).background(Brand.Raised, CircleShape), contentAlignment = Alignment.Center) {
-                        Text("${i + 1}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                    Spacer(Modifier.width(14.dp))
-                    Text(step, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 3.dp))
+            Text("Settings", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(horizontal = 4.dp))
+            Spacer(Modifier.height(20.dp))
+
+            SettingsGroup("Android Auto") {
+                SettingsRow(R.drawable.ic_ms_cast, "Show in Android Auto",
+                    sub = if (autoMarked) "Ready" else "Not visible yet", onClick = onHelp) {
+                    if (autoMarked) Icon(painterResource(R.drawable.ic_ms_check), null, tint = Brand.Go,
+                        modifier = Modifier.padding(end = 8.dp))
+                    else Icon(painterResource(R.drawable.ic_ms_chevron_right), null, tint = Brand.Muted,
+                        modifier = Modifier.padding(end = 8.dp))
                 }
             }
-            Spacer(Modifier.weight(1f))
-            PrimaryButton("Open Android Auto settings", ::openAndroidAutoSettings)
+
+            SettingsGroup("App") {
+                val r = update
+                SettingsRow(R.drawable.ic_ms_system_update, "Version ${BuildConfig.VERSION_NAME}",
+                    sub = when {
+                        r != null -> "Version ${r.version} is ready"
+                        updateState == UpdateState.UpToDate -> "Up to date"
+                        updateState == UpdateState.Failed -> "Couldn't check"
+                        else -> null
+                    }) {
+                    when {
+                        r != null -> Button(
+                            onClick = { installUpdate(r) }, enabled = !updating,
+                            shape = RoundedCornerShape(12.dp), modifier = Modifier.height(40.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Brand.Sun, contentColor = Brand.Ground),
+                        ) { Text(if (updating) "Downloading" else "Update") }
+                        updateState == UpdateState.Checking ->
+                            CircularProgressIndicator(Modifier.size(22.dp), color = Brand.Sun, strokeWidth = 2.dp)
+                        else -> TextButton(onClick = ::checkForUpdate) {
+                            Text(if (updateState == UpdateState.Failed) "Try again" else "Check", color = Brand.Sun)
+                        }
+                    }
+                }
+            }
+
+            SettingsGroup("Privacy") {
+                if (canShareOneApp) {
+                    SettingsRow(R.drawable.ic_ms_lock, "Share one app only") {
+                        Switch(checked = !wholeScreen, colors = switchColors(), onCheckedChange = { one ->
+                            wholeScreen = !one
+                            prefs.edit().putBoolean("whole_screen", !one).apply()
+                        })
+                    }
+                }
+                SettingsRow(R.drawable.ic_ms_notifications_off, "Mute notifications", sub = "Whole screen only") {
+                    Switch(checked = muting, onCheckedChange = ::setMute, colors = switchColors())
+                }
+                SettingsRow(R.drawable.ic_ms_chat, "Pause for chat apps", sub = if (usageAccess) null else "Needs Usage access") {
+                    if (usageAccess) Text("On", color = Brand.Muted, style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(end = 8.dp))
+                    else TextButton(onClick = { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }) {
+                        Text("Allow", color = Brand.Sun)
+                    }
+                }
+            }
+
+            SettingsGroup("Help") {
+                SettingsRow(R.drawable.ic_ms_open_in_new, "Open Android Auto settings", onClick = ::openAndroidAutoSettings) {
+                    Icon(painterResource(R.drawable.ic_ms_chevron_right), null, tint = Brand.Muted, modifier = Modifier.padding(end = 8.dp))
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
+        Text(title, color = Brand.Muted, style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Brand.Surface)
+                .border(1.dp, Brand.Line, RoundedCornerShape(20.dp)),
+            content = content,
+        )
+        Spacer(Modifier.height(24.dp))
+    }
+
+    @Composable
+    private fun SettingsRow(
+        icon: Int, title: String, sub: String? = null, onClick: (() -> Unit)? = null,
+        trailing: @Composable RowScope.() -> Unit,
+    ) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 64.dp)
+                .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+                .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(painterResource(icon), null, tint = Brand.Muted, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.bodyLarge)
+                if (sub != null) Text(sub, color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
+            }
+            trailing()
+        }
+    }
+
+    @Composable
+    private fun Help(onBack: () -> Unit) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp).padding(top = 36.dp, bottom = 28.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack, modifier = Modifier.offset(x = (-12).dp)) {
+                    Icon(painterResource(R.drawable.ic_ms_arrow_back), "Back", tint = Brand.Ink)
+                }
+            }
+            Text("Show in Android Auto", style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.padding(horizontal = 4.dp))
+            Spacer(Modifier.height(20.dp))
+
+            val needsPairing = !autoMarked && autoTried
+            Step(1, "Install for Android Auto", done = autoMarked) {
+                if (!autoMarked) {
+                    StepButton(if (autoTried) "Try again" else "Install", primary = !needsPairing,
+                        enabled = autoBusy == null) { installForAuto(viaShell = false) }
+                }
+            }
+            if (needsPairing) {
+                if (PlayInstall.shellSupported) {
+                    Step(2, "Pair once with Wireless debugging", done = adbPaired) {
+                        if (!adbPaired) {
+                            Text(buildAnnotatedString {
+                                append("Turn on "); bold("Wireless debugging"); append(", tap ")
+                                bold("Pair device with pairing code"); append(", then type the code in the SunnyTV notification.")
+                            }, color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
+                            Spacer(Modifier.height(12.dp))
+                            StepButton("Start pairing", primary = true) { startPairing() }
+                        } else {
+                            StepButton(if (autoBusy != null) "Installing" else "Install for Android Auto", primary = true,
+                                enabled = autoBusy == null) { installForAuto(viaShell = true) }
+                        }
+                    }
+                } else {
+                    Step(2, "This phone needs another way", done = false) {
+                        Text("The built-in fix needs Android 15. Install SunnyTV with UnknownAuto instead.",
+                            color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
+                        Spacer(Modifier.height(12.dp))
+                        StepButton("Get UnknownAuto", primary = false) {
+                            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/GitMag/UnknownAuto/releases"))) }
+                        }
+                    }
+                }
+            }
+            Step(if (needsPairing) 3 else 2, "Turn on SunnyTV in Android Auto", done = false) {
+                Text(buildAnnotatedString {
+                    append("Android Auto settings > "); bold("Customize launcher"); append(". Then reconnect your car.")
+                }, color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(12.dp))
+                StepButton("Open Android Auto settings", primary = autoMarked) { openAndroidAutoSettings() }
+            }
+            autoError?.let {
+                Text(it, color = Brand.Sun, style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(horizontal = 4.dp))
+            }
             Spacer(Modifier.height(16.dp))
             Text("Version ${BuildConfig.VERSION_NAME}", color = Brand.Muted,
                 style = MaterialTheme.typography.bodyMedium, modifier = Modifier.align(Alignment.CenterHorizontally))
         }
+    }
+
+    @Composable
+    private fun Step(n: Int, title: String, done: Boolean, body: @Composable ColumnScope.() -> Unit) {
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = 12.dp).clip(RoundedCornerShape(20.dp))
+                .background(Brand.Surface).border(1.dp, Brand.Line, RoundedCornerShape(20.dp)).padding(16.dp),
+        ) {
+            Box(Modifier.size(28.dp).background(if (done) Brand.Go else Brand.Raised, CircleShape),
+                contentAlignment = Alignment.Center) {
+                if (done) Icon(painterResource(R.drawable.ic_ms_check), null, tint = Brand.Ground, modifier = Modifier.size(18.dp))
+                else Text("$n", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 3.dp))
+                Spacer(Modifier.height(8.dp))
+                body()
+            }
+        }
+    }
+
+    @Composable
+    private fun StepButton(label: String, primary: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+        if (primary) Button(
+            onClick = onClick, enabled = enabled, shape = RoundedCornerShape(14.dp), modifier = Modifier.height(44.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Brand.Sun, contentColor = Brand.Ground),
+        ) { Text(label) }
+        else OutlinedButton(
+            onClick = onClick, enabled = enabled, shape = RoundedCornerShape(14.dp), modifier = Modifier.height(44.dp),
+            border = BorderStroke(1.dp, Brand.Line),
+        ) { Text(label, color = Brand.Ink) }
     }
 
     private fun androidx.compose.ui.text.AnnotatedString.Builder.bold(s: String) =
