@@ -59,27 +59,25 @@ object Updater {
         Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${ctx.packageName}"))
     )
 
-    /** Downloads the APK, then opens the system installer. */
-    fun downloadAndInstall(ctx: Context, release: Release) {
+    /** Downloads the APK, then hands the file to [onDone] on the main thread. */
+    fun download(ctx: Context, release: Release, onDone: (java.io.File) -> Unit) {
         val app = ctx.applicationContext
         val dm = app.getSystemService(DownloadManager::class.java)
+        val name = "sunnytv-${release.version}.apk"
+        val file = java.io.File(app.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), name)
+        file.delete()
         val id = dm.enqueue(
             DownloadManager.Request(Uri.parse(release.apkUrl))
                 .setTitle("SunnyTV ${release.version}")
                 .setMimeType("application/vnd.android.package-archive")
-                .setDestinationInExternalFilesDir(app, Environment.DIRECTORY_DOWNLOADS, "sunnytv-${release.version}.apk")
-                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalFilesDir(app, Environment.DIRECTORY_DOWNLOADS, name)
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
         )
         val done = object : BroadcastReceiver() {
             override fun onReceive(c: Context, i: Intent) {
                 if (i.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1) != id) return
                 app.unregisterReceiver(this)
-                val uri = dm.getUriForDownloadedFile(id) ?: return
-                app.startActivity(
-                    Intent(Intent.ACTION_VIEW)
-                        .setDataAndType(uri, "application/vnd.android.package-archive")
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                )
+                if (file.exists() && file.length() > 0) onDone(file)
             }
         }
         val filter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
