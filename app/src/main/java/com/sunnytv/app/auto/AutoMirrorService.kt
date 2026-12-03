@@ -18,7 +18,7 @@ import com.sunnytv.app.privacy.MessagingApps
 /**
  * Holds the phone's screen-capture permission while casting to Android Auto,
  * and enforces privacy: chat apps pause the car screen, and in whole-screen
- * mode Do Not Disturb keeps notifications off the car.
+ * mode, optional Do Not Disturb keeps notifications off the car.
  */
 class AutoMirrorService : Service() {
 
@@ -37,6 +37,7 @@ class AutoMirrorService : Service() {
             intent.getParcelableExtra(EXTRA_DATA, Intent::class.java)!!
         else @Suppress("DEPRECATION") intent.getParcelableExtra(EXTRA_DATA)!!
         val wholeScreen = intent.getBooleanExtra(EXTRA_WHOLE_SCREEN, false)
+        val mute = intent.getBooleanExtra(EXTRA_MUTE, false)
 
         val mpm = getSystemService(MediaProjectionManager::class.java)
         val projection = mpm.getMediaProjection(resultCode, data)
@@ -51,7 +52,7 @@ class AutoMirrorService : Service() {
         }, null)
         ProjectionHolder.setProjection(projection)
 
-        if (wholeScreen) silenceNotifications()
+        if (mute) silenceNotifications()
 
         val chats = MessagingApps(this)
         watcher?.stop()
@@ -61,7 +62,7 @@ class AutoMirrorService : Service() {
         return START_NOT_STICKY
     }
 
-    /** Whole-screen mode: Do Not Disturb while casting, restored on stop. */
+    /** Optional, whole-screen only: Do Not Disturb while casting, restored on stop. */
     private fun silenceNotifications() {
         val nm = getSystemService(NotificationManager::class.java)
         if (!nm.isNotificationPolicyAccessGranted) return
@@ -109,17 +110,19 @@ class AutoMirrorService : Service() {
         private const val EXTRA_RESULT_CODE = "resultCode"
         private const val EXTRA_DATA = "data"
         private const val EXTRA_WHOLE_SCREEN = "wholeScreen"
+        private const val EXTRA_MUTE = "mute"
 
         @Volatile var running = false
             private set
 
-        fun start(ctx: Context, resultCode: Int, data: Intent, wholeScreen: Boolean) {
+        fun start(ctx: Context, resultCode: Int, data: Intent, wholeScreen: Boolean, mute: Boolean) {
             running = true
             ctx.startForegroundService(
                 Intent(ctx, AutoMirrorService::class.java)
                     .putExtra(EXTRA_RESULT_CODE, resultCode)
                     .putExtra(EXTRA_DATA, data)
                     .putExtra(EXTRA_WHOLE_SCREEN, wholeScreen)
+                    .putExtra(EXTRA_MUTE, mute)
             )
         }
 

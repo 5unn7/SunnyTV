@@ -52,6 +52,10 @@ class MainActivity : ComponentActivity() {
 
     private var casting by mutableStateOf(false)
     private var usageAccess by mutableStateOf(false)
+    /** Optional: mute notifications with Do Not Disturb during whole-screen casting. */
+    private var muteWanted by mutableStateOf(false)
+    private var dndAccess by mutableStateOf(false)
+    private val muting get() = muteWanted && dndAccess
     private var wholeScreen by mutableStateOf(false)
     private var update by mutableStateOf<Updater.Release?>(null)
     private var updating by mutableStateOf(false)
@@ -84,7 +88,8 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) { res ->
         if (res.resultCode == Activity.RESULT_OK && res.data != null) {
-            AutoMirrorService.start(this, res.resultCode, res.data!!, wholeScreen || !canShareOneApp)
+            val whole = wholeScreen || !canShareOneApp
+            AutoMirrorService.start(this, res.resultCode, res.data!!, whole, whole && muting)
             casting = true
         }
     }
@@ -92,6 +97,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         wholeScreen = prefs.getBoolean("whole_screen", false)
+        muteWanted = prefs.getBoolean("mute_notifications", false)
         CarPlayer.init(this)
         CarPlayer.listeners.add(playerChanged)
         handleShare(intent)
@@ -153,6 +159,7 @@ class MainActivity : ComponentActivity() {
         playerChanged()
         casting = AutoMirrorService.running && ProjectionHolder.isCapturing
         usageAccess = ForegroundWatcher.hasAccess(this)
+        dndAccess = getSystemService(NotificationManager::class.java).isNotificationPolicyAccessGranted
     }
 
     private fun startCasting() {
@@ -162,11 +169,6 @@ class MainActivity : ComponentActivity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
         val whole = wholeScreen || !canShareOneApp
-        if (whole && !getSystemService(NotificationManager::class.java).isNotificationPolicyAccessGranted) {
-            // Needed once so Do Not Disturb can keep notifications off the car screen.
-            startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
-            return
-        }
         val mpm = getSystemService(MediaProjectionManager::class.java)
         val i = if (Build.VERSION.SDK_INT >= 34) mpm.createScreenCaptureIntent(
             if (whole) MediaProjectionConfig.createConfigForDefaultDisplay()
@@ -289,8 +291,11 @@ class MainActivity : ComponentActivity() {
                 Spacer(Modifier.height(16.dp))
                 Text("Casting", style = MaterialTheme.typography.headlineSmall)
                 Spacer(Modifier.height(6.dp))
-                Text(if (wholeScreen || !canShareOneApp) "Notifications are silenced"
-                     else "Notifications stay on your phone",
+                Text(when {
+                        !(wholeScreen || !canShareOneApp) -> "Notifications stay on your phone"
+                        muting -> "Notifications are muted"
+                        else -> "Notifications can show on the car"
+                    },
                     color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
             } else {
                 Button(
@@ -314,6 +319,31 @@ class MainActivity : ComponentActivity() {
                     prefs.edit().putBoolean("whole_screen", whole).apply()
                 }
                 Spacer(Modifier.height(12.dp))
+            }
+            if (wholeScreen || !canShareOneApp) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Mute notifications", style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = muting,
+                        onCheckedChange = { on ->
+                            muteWanted = on
+                            prefs.edit().putBoolean("mute_notifications", on).apply()
+                            if (on && !dndAccess) {
+                                startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+                            }
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Brand.Ground, checkedTrackColor = Brand.Sun,
+                            uncheckedThumbColor = Brand.Muted, uncheckedTrackColor = Brand.Raised,
+                            uncheckedBorderColor = Brand.Line,
+                        ),
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
             }
             if (!usageAccess) {
                 TextButton(

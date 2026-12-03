@@ -36,7 +36,7 @@ Share a link or video to SunnyTV from any app to play it. Video fills the whole 
 
 ### Privacy
 - **One app (default, Android 14+):** the system picker shares a single app, so notifications and the status bar never reach the car. If that app is covered or closed, the car screen pauses.
-- **Whole screen:** Do Not Disturb (alarms only) turns on while casting and is restored on stop. Needs Do Not Disturb access once.
+- **Whole screen:** notifications can show on the car. Android 15 and newer hides most notification text while the whole screen is shared, but some phone brands change this. For full control, turn on **Mute notifications**: Do Not Disturb (alarms only) runs while casting and is restored on stop. It asks for Do Not Disturb access the first time only.
 - **Chats never cast:** with Usage access allowed, SunnyTV watches which app is on top. A chat app (WhatsApp, Messages, Telegram, Signal and others, plus any SMS app) pauses the car screen with a privacy card until you leave it. See `privacy/`.
 
 Test without a car: Android's Desktop Head Unit (DHU) from the SDK Manager ("Android Auto Desktop Head Unit
