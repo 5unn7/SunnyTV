@@ -20,6 +20,8 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.annotation.OptIn
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -30,6 +32,7 @@ import androidx.media3.ui.PlayerView
  * nothing but the chosen video or page ever reaches the car.
  */
 @SuppressLint("StaticFieldLeak")
+@OptIn(UnstableApi::class) // PlayerView resize modes are marked unstable in Media3
 object CarPlayer {
     private val main = Handler(Looper.getMainLooper())
 
