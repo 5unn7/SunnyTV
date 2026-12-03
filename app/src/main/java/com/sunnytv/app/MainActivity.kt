@@ -58,6 +58,7 @@ class MainActivity : ComponentActivity() {
     private var nowPlaying by mutableStateOf<String?>(null)
     private var playerPaused by mutableStateOf(false)
     private var carConnected by mutableStateOf(false)
+    private var fill by mutableStateOf(true)
     private var tab by mutableStateOf("play")
 
     private val playerChanged: () -> Unit = {
@@ -65,6 +66,7 @@ class MainActivity : ComponentActivity() {
             nowPlaying = CarPlayer.nowPlaying
             playerPaused = CarPlayer.isPaused
             carConnected = CarPlayer.hasCar
+            fill = CarPlayer.fill
         }
     }
 
@@ -239,6 +241,10 @@ class MainActivity : ComponentActivity() {
                         shape = RoundedCornerShape(28.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Brand.Ink, contentColor = Brand.Ground),
                     ) { Text("Stop", style = MaterialTheme.typography.labelLarge) }
+                }
+                Spacer(Modifier.height(12.dp))
+                Segmented(left = "Fill screen", right = "Fit video", rightSelected = !fill) { fit ->
+                    if (fit == fill) CarPlayer.toggleFill()
                 }
             } else {
                 Text("Play on car", style = MaterialTheme.typography.headlineSmall)

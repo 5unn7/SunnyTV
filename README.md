@@ -31,7 +31,8 @@ Touch on the car screen is not passed to the phone yet.
 The **Play** tab plays a link, a video from the phone, or a web page (YouTube links open as an embed)
 on the car screen through SunnyTV's own player (`auto/CarPlayer.kt`). It draws on a private display
 backed by the car surface, so the phone stays free for other apps and nothing else reaches the car.
-Share a link or video to SunnyTV from any app to play it. Taps and scrolls on the car screen go to the page.
+Share a link or video to SunnyTV from any app to play it. Video fills the whole car screen by default
+(edges cropped); **Fit** shows the full frame. Mirroring fills the screen when the phone is in landscape. Taps and scrolls on the car screen go to the page.
 
 ### Privacy
 - **One app (default, Android 14+):** the system picker shares a single app, so notifications and the status bar never reach the car. If that app is covered or closed, the car screen pauses.

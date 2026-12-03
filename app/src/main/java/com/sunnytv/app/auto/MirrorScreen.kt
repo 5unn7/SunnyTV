@@ -58,6 +58,8 @@ class MirrorScreen(carContext: CarContext) : Screen(carContext) {
         if (playing) {
             strip.addAction(Action.Builder().setTitle(if (CarPlayer.isPaused) "Play" else "Pause")
                 .setOnClickListener { CarPlayer.togglePause() }.build())
+            if (CarPlayer.isVideo) strip.addAction(Action.Builder().setTitle(if (CarPlayer.fill) "Fit" else "Fill")
+                .setOnClickListener { CarPlayer.toggleFill() }.build())
             strip.addAction(Action.Builder().setTitle("Stop")
                 .setOnClickListener { CarPlayer.stop() }.build())
         } else if (ProjectionHolder.isCapturing) {

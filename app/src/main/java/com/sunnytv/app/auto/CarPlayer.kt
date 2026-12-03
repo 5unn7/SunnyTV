@@ -52,6 +52,12 @@ object CarPlayer {
     @Volatile var isPaused = false
         private set
 
+    /** Fill crops the edges to use the whole car screen; Fit shows the full frame. */
+    @Volatile var fill = true
+        private set
+    private var videoView: PlayerView? = null
+    val isVideo: Boolean get() = player != null
+
     val listeners = mutableSetOf<() -> Unit>()
 
     /** Runs now on the main thread, or posts to it. Keeps producer hand-offs in order. */
@@ -89,6 +95,7 @@ object CarPlayer {
         note?.let { col.addView(line(it, 18f, Color.rgb(140, 140, 147), false)) }
         p.setContentView(col)
         p.show()
+        edgeToEdge(p)
     }
 
     fun hideCard() = onMain {
@@ -132,6 +139,12 @@ object CarPlayer {
         notifyListeners()
     }
 
+    fun toggleFill() = onMain {
+        fill = !fill
+        videoView?.resizeMode = if (fill) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+        notifyListeners()
+    }
+
     fun stop() = onMain {
         pending = null
         nowPlaying = null
@@ -163,9 +176,9 @@ object CarPlayer {
             val exo = ExoPlayer.Builder(ctx).build().also { player = it }
             val view = PlayerView(p.context).apply {
                 useController = false
-                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                resizeMode = if (fill) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
                 this.player = exo
-            }
+            }.also { videoView = it }
             root.addView(view, ViewGroup.LayoutParams(-1, -1))
             exo.setMediaItem(MediaItem.fromUri(uri))
             exo.addListener(object : Player.Listener {
@@ -179,6 +192,19 @@ object CarPlayer {
         }
         p.setContentView(root)
         p.show()
+        edgeToEdge(p)
+    }
+
+    /** Use every pixel of the car surface. */
+    private fun edgeToEdge(p: Presentation) {
+        p.window?.apply {
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            @Suppress("DEPRECATION")
+            decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+            decorView.setPadding(0, 0, 0, 0)
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -196,6 +222,7 @@ object CarPlayer {
 
     private fun releaseContent() {
         player?.release(); player = null
+        videoView = null
         web?.destroy(); web = null
     }
 
