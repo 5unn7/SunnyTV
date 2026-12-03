@@ -37,6 +37,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sunnytv.app.auto.AutoMirrorService
+import com.sunnytv.app.auto.CarPlayer
 import com.sunnytv.app.auto.ProjectionHolder
 import com.sunnytv.app.privacy.ForegroundWatcher
 import com.sunnytv.app.ui.Brand
@@ -54,6 +55,25 @@ class MainActivity : ComponentActivity() {
     private var wholeScreen by mutableStateOf(false)
     private var update by mutableStateOf<Updater.Release?>(null)
     private var updating by mutableStateOf(false)
+    private var nowPlaying by mutableStateOf<String?>(null)
+    private var playerPaused by mutableStateOf(false)
+    private var carConnected by mutableStateOf(false)
+    private var tab by mutableStateOf("play")
+
+    private val playerChanged: () -> Unit = {
+        runOnUiThread {
+            nowPlaying = CarPlayer.nowPlaying
+            playerPaused = CarPlayer.isPaused
+            carConnected = CarPlayer.hasCar
+        }
+    }
+
+    private val pickVideo = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            CarPlayer.play(this, uri)
+        }
+    }
 
     /** Android 14+ can share a single app; older phones share the whole screen. */
     private val canShareOneApp = Build.VERSION.SDK_INT >= 34
@@ -70,6 +90,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         wholeScreen = prefs.getBoolean("whole_screen", false)
+        CarPlayer.init(this)
+        CarPlayer.listeners.add(playerChanged)
+        handleShare(intent)
         val fromCar = intent?.getBooleanExtra(EXTRA_START_AUTO, false) == true
 
         setContent {
@@ -100,8 +123,30 @@ class MainActivity : ComponentActivity() {
         Updater.downloadAndInstall(this, r)
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleShare(intent)
+    }
+
+    override fun onDestroy() {
+        CarPlayer.listeners.remove(playerChanged)
+        super.onDestroy()
+    }
+
+    /** Share a link or video to SunnyTV from any app to play it on the car. */
+    private fun handleShare(i: Intent?) {
+        if (i?.action != Intent.ACTION_SEND) return
+        val stream: Uri? = if (Build.VERSION.SDK_INT >= 33) i.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            else @Suppress("DEPRECATION") i.getParcelableExtra(Intent.EXTRA_STREAM)
+        val link = i.getStringExtra(Intent.EXTRA_TEXT)?.let { Regex("https?://\\S+").find(it)?.value }
+        val uri = stream ?: link?.let(Uri::parse) ?: return
+        tab = "play"
+        CarPlayer.play(this, uri)
+    }
+
     override fun onResume() {
         super.onResume()
+        playerChanged()
         casting = AutoMirrorService.running && ProjectionHolder.isCapturing
         usageAccess = ForegroundWatcher.hasAccess(this)
     }
@@ -165,51 +210,108 @@ class MainActivity : ComponentActivity() {
                 ) { Text("?", color = Brand.Ink, fontSize = 18.sp) }
             }
 
-            Column(
-                Modifier.weight(1f).fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                if (casting) {
-                    Box(Modifier.size(72.dp).background(Brand.Sun.copy(alpha = 0.14f), CircleShape),
-                        contentAlignment = Alignment.Center) {
-                        Box(Modifier.size(14.dp).background(Brand.Sun, CircleShape))
-                    }
-                    Spacer(Modifier.height(16.dp))
-                    Text("Casting", style = MaterialTheme.typography.headlineSmall)
-                    Spacer(Modifier.height(6.dp))
-                    Text(if (wholeScreen || !canShareOneApp) "Notifications are silenced"
-                         else "Notifications stay on your phone",
-                        color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
-                } else {
-                    Button(
-                        onClick = { startCasting() }, shape = CircleShape,
-                        modifier = Modifier.size(168.dp).semantics { contentDescription = "Cast to car" },
-                        colors = ButtonDefaults.buttonColors(containerColor = Brand.Sun, contentColor = Brand.Ground),
-                    ) { CastGlyph() }
-                    Spacer(Modifier.height(20.dp))
-                    Text("Cast to car", style = MaterialTheme.typography.headlineSmall)
-                }
+            Spacer(Modifier.height(24.dp))
+            Segmented(left = "Play", right = "Mirror", rightSelected = tab == "mirror") { m ->
+                tab = if (m) "mirror" else "play"
             }
+            if (tab == "play") PlayTab() else MirrorTab()
+        }
+    }
 
-            if (casting) {
-                PrimaryButton("Stop", ::stopCasting, light = true)
+    @Composable
+    private fun ColumnScope.PlayTab() {
+        var link by remember { mutableStateOf("") }
+        val playing = nowPlaying
+        Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.Center) {
+            if (playing != null) {
+                Text(playing, style = MaterialTheme.typography.headlineSmall)
+                Spacer(Modifier.height(6.dp))
+                Text(if (carConnected) "Playing on your car" else "Open SunnyTV on the car screen",
+                    color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(28.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedButton(
+                        onClick = { CarPlayer.togglePause() }, modifier = Modifier.weight(1f).height(56.dp),
+                        shape = RoundedCornerShape(28.dp), border = BorderStroke(1.dp, Brand.Line),
+                    ) { Text(if (playerPaused) "Play" else "Pause", color = Brand.Ink) }
+                    Button(
+                        onClick = { CarPlayer.stop() }, modifier = Modifier.weight(1f).height(56.dp),
+                        shape = RoundedCornerShape(28.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Brand.Ink, contentColor = Brand.Ground),
+                    ) { Text("Stop", style = MaterialTheme.typography.labelLarge) }
+                }
             } else {
-                if (canShareOneApp) {
-                    Segmented(
-                        left = "One app", right = "Whole screen", rightSelected = wholeScreen,
-                    ) { whole ->
-                        wholeScreen = whole
-                        prefs.edit().putBoolean("whole_screen", whole).apply()
-                    }
-                    Spacer(Modifier.height(12.dp))
+                Text("Play on car", style = MaterialTheme.typography.headlineSmall)
+                Spacer(Modifier.height(6.dp))
+                Text("Keeps playing while you use your phone", color = Brand.Muted,
+                    style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(24.dp))
+                OutlinedTextField(
+                    value = link, onValueChange = { link = it.trim() }, singleLine = true,
+                    placeholder = { Text("Paste a link") }, shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(12.dp))
+                PrimaryButton("Play") {
+                    val url = if (link.startsWith("http")) link else "https://$link"
+                    if (link.isNotEmpty()) CarPlayer.play(this@MainActivity, Uri.parse(url))
                 }
-                if (!usageAccess) {
-                    TextButton(
-                        onClick = { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Allow Usage access to keep chats private", color = Brand.Sun) }
+                Spacer(Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = { pickVideo.launch(arrayOf("video/*")) },
+                    modifier = Modifier.fillMaxWidth().height(56.dp),
+                    shape = RoundedCornerShape(28.dp), border = BorderStroke(1.dp, Brand.Line),
+                ) { Text("Choose a video", color = Brand.Ink, style = MaterialTheme.typography.labelLarge) }
+            }
+        }
+    }
+
+    @Composable
+    private fun ColumnScope.MirrorTab() {
+        Column(
+            Modifier.weight(1f).fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            if (casting) {
+                Box(Modifier.size(72.dp).background(Brand.Sun.copy(alpha = 0.14f), CircleShape),
+                    contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(14.dp).background(Brand.Sun, CircleShape))
                 }
+                Spacer(Modifier.height(16.dp))
+                Text("Casting", style = MaterialTheme.typography.headlineSmall)
+                Spacer(Modifier.height(6.dp))
+                Text(if (wholeScreen || !canShareOneApp) "Notifications are silenced"
+                     else "Notifications stay on your phone",
+                    color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
+            } else {
+                Button(
+                    onClick = { startCasting() }, shape = CircleShape,
+                    modifier = Modifier.size(152.dp).semantics { contentDescription = "Cast to car" },
+                    colors = ButtonDefaults.buttonColors(containerColor = Brand.Sun, contentColor = Brand.Ground),
+                ) { CastGlyph() }
+                Spacer(Modifier.height(20.dp))
+                Text("Cast to car", style = MaterialTheme.typography.headlineSmall)
+            }
+        }
+
+        if (casting) {
+            PrimaryButton("Stop", ::stopCasting, light = true)
+        } else {
+            if (canShareOneApp) {
+                Segmented(
+                    left = "One app", right = "Whole screen", rightSelected = wholeScreen,
+                ) { whole ->
+                    wholeScreen = whole
+                    prefs.edit().putBoolean("whole_screen", whole).apply()
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+            if (!usageAccess) {
+                TextButton(
+                    onClick = { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Allow Usage access to keep chats private", color = Brand.Sun) }
             }
         }
     }

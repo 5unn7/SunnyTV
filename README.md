@@ -27,6 +27,12 @@ gives an app the full car surface. `auto/ProjectionHolder` points a mirrored `Vi
 that surface, so there is no encoding and almost no lag. Phone audio plays through the car as usual.
 Touch on the car screen is not passed to the phone yet.
 
+### Play on car
+The **Play** tab plays a link, a video from the phone, or a web page (YouTube links open as an embed)
+on the car screen through SunnyTV's own player (`auto/CarPlayer.kt`). It draws on a private display
+backed by the car surface, so the phone stays free for other apps and nothing else reaches the car.
+Share a link or video to SunnyTV from any app to play it. Taps and scrolls on the car screen go to the page.
+
 ### Privacy
 - **One app (default, Android 14+):** the system picker shares a single app, so notifications and the status bar never reach the car. If that app is covered or closed, the car screen pauses.
 - **Whole screen:** Do Not Disturb (alarms only) turns on while casting and is restored on stop. Needs Do Not Disturb access once.

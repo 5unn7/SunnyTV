@@ -32,16 +32,21 @@ class MirrorScreen(carContext: CarContext) : Screen(carContext) {
         override fun onSurfaceDestroyed(container: SurfaceContainer) {
             ProjectionHolder.detachSurface()
         }
+        override fun onClick(x: Float, y: Float) { CarPlayer.tap(x, y) }
+        override fun onScroll(distanceX: Float, distanceY: Float) { CarPlayer.scroll(distanceX, distanceY) }
     }
 
     init {
         lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onCreate(owner: LifecycleOwner) {
+                CarPlayer.init(carContext)
                 ProjectionHolder.listeners.add(refresh)
+                CarPlayer.listeners.add(refresh)
                 carContext.getCarService(AppManager::class.java).setSurfaceCallback(surfaceCallback)
             }
             override fun onDestroy(owner: LifecycleOwner) {
                 ProjectionHolder.listeners.remove(refresh)
+                CarPlayer.listeners.remove(refresh)
                 ProjectionHolder.detachSurface()
             }
         })
@@ -49,7 +54,13 @@ class MirrorScreen(carContext: CarContext) : Screen(carContext) {
 
     override fun onGetTemplate(): Template {
         val strip = ActionStrip.Builder()
-        if (ProjectionHolder.isCapturing) {
+        val playing = CarPlayer.nowPlaying != null
+        if (playing) {
+            strip.addAction(Action.Builder().setTitle(if (CarPlayer.isPaused) "Play" else "Pause")
+                .setOnClickListener { CarPlayer.togglePause() }.build())
+            strip.addAction(Action.Builder().setTitle("Stop")
+                .setOnClickListener { CarPlayer.stop() }.build())
+        } else if (ProjectionHolder.isCapturing) {
             strip.addAction(Action.Builder().setTitle("Stop")
                 .setOnClickListener { AutoMirrorService.stop(carContext) }.build())
         } else {
@@ -59,7 +70,7 @@ class MirrorScreen(carContext: CarContext) : Screen(carContext) {
         }
 
         val builder = NavigationTemplate.Builder().setActionStrip(strip.build())
-        if (!ProjectionHolder.isCapturing) {
+        if (!playing && !ProjectionHolder.isCapturing) {
             // Shown over the empty surface until the phone starts sharing.
             builder.setNavigationInfo(
                 MessageInfo.Builder("Start on your phone").build()
