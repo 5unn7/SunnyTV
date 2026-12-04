@@ -102,12 +102,13 @@ object CarApps {
     }
 
     /**
-     * [CarPlayer] hands over the area the app gets on the car screen. Its density is
-     * set so apps lay out as on a phone turned sideways (about 400 dp tall): text is
-     * readable from the driver's seat and video players go full size.
+     * [CarPlayer] hands over the area the app gets on the car screen. Its density makes
+     * the short side exactly 600 dp, the tablet threshold: apps such as YouTube then allow
+     * landscape and fill the car screen (a phone-sized screen makes them lock to portrait),
+     * while text stays large enough to read from the driver's seat.
      */
     fun onAppSurface(s: Surface?, w: Int, h: Int, carDpi: Int) {
-        val densityDpi = if (w > 0 && h > 0) (minOf(w, h) * 160 / 400).coerceIn(maxOf(carDpi, 120), 640) else carDpi
+        val densityDpi = if (w > 0 && h > 0) (minOf(w, h) * 160 / 600).coerceIn(120, 640) else carDpi
         surface = s; width = w; height = h; dpi = densityDpi
         if (!active) return
         work.execute {

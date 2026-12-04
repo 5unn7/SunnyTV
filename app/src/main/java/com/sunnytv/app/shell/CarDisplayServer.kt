@@ -129,6 +129,7 @@ object CarDisplayServer {
                     display = createDisplay(s, w, h, dpi)
                     val d = display!!.display
                     log("display ${d.displayId} ${w}x$h@$dpi flags=$usedFlags state=${d.state}")
+                    landscapeOnly(d.displayId)
                     keepAwake()
                     d.displayId
                 }
@@ -230,6 +231,18 @@ object CarDisplayServer {
         throw last ?: IllegalStateException("no display")
     }
 
+    /** Apps that ask for portrait still fill the wide car display instead of a thin column. */
+    private fun landscapeOnly(id: Int) {
+        Thread {
+            runCatching {
+                val p = ProcessBuilder("wm", "set-ignore-orientation-request", "-d", id.toString(), "true")
+                    .redirectErrorStream(true).start()
+                log("ignore orientation on $id: ${p.inputStream.bufferedReader().readText().trim()}")
+                p.waitFor(5, TimeUnit.SECONDS)
+            }
+        }.start()
+    }
+
     /** Starts [component] on the car display. Returns an error, or null when it started. */
     private fun launch(component: String): String? {
         val id = display?.display?.displayId ?: return "no car display"
@@ -308,6 +321,7 @@ object CarDisplayServer {
         log("rebuilding car display")
         display?.release()
         display = runCatching { createDisplay(s, width, height, density) }.onFailure { log("rebuild: $it") }.getOrNull()
+        display?.let { landscapeOnly(it.display.displayId) }
         if (c != null && display != null) Thread { launch(c) }.start()
     }
 
