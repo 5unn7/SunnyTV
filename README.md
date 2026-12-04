@@ -27,9 +27,16 @@ gives an app the full car surface. `auto/ProjectionHolder` points a mirrored `Vi
 that surface, so there is no encoding and almost no lag. Phone audio plays through the car as usual.
 Touch on the car screen is not passed to the phone yet.
 
+### Play on car
+The **Play** tab plays a link, a video from the phone, or a web page (YouTube links open as an embed)
+on the car screen through SunnyTV's own player (`auto/CarPlayer.kt`). It draws on a private display
+backed by the car surface, so the phone stays free for other apps and nothing else reaches the car.
+Share a link or video to SunnyTV from any app to play it. Video fills the whole car screen by default
+(edges cropped); **Fit** shows the full frame. Mirroring fills the screen when the phone is in landscape. Taps and scrolls on the car screen go to the page.
+
 ### Privacy
 - **One app (default, Android 14+):** the system picker shares a single app, so notifications and the status bar never reach the car. If that app is covered or closed, the car screen pauses.
-- **Whole screen:** Do Not Disturb (alarms only) turns on while casting and is restored on stop. Needs Do Not Disturb access once.
+- **Whole screen:** notifications can show on the car. Android 15 and newer hides most notification text while the whole screen is shared, but some phone brands change this. For full control, turn on **Mute notifications**: Do Not Disturb (alarms only) runs while casting and is restored on stop. It asks for Do Not Disturb access the first time only.
 - **Chats never cast:** with Usage access allowed, SunnyTV watches which app is on top. A chat app (WhatsApp, Messages, Telegram, Signal and others, plus any SMS app) pauses the car screen with a privacy card until you leave it. See `privacy/`.
 
 Test without a car: Android's Desktop Head Unit (DHU) from the SDK Manager ("Android Auto Desktop Head Unit
@@ -52,3 +59,13 @@ Written without an Android SDK in the authoring environment, so the first Androi
 - Auto-reconnect on boot (BOOT_COMPLETED on head unit, saved host on phone)
 - AAC audio and A/V sync, adaptive bitrate
 - Touch control (Accessibility service), link casting, web receiver, Android Auto parked video
+
+## Showing in Android Auto (17.x and newer)
+
+Android Auto now lists Car App Library apps only when Android records them as installed
+from Google Play. Unknown sources no longer covers them. SunnyTV handles this itself:
+Settings > Show in Android Auto reinstalls SunnyTV through the system installer with
+Play as the installer name. If the phone drops that mark, SunnyTV pairs once with
+Wireless debugging (Android 15+) and launches the installer as the shell user, like
+UnknownAuto does with Shizuku. In-app updates use the same route.
+Credits: UnknownAuto (MIT) for the install approach, libadb-android (Apache-2.0).
