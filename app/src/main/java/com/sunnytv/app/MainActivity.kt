@@ -391,6 +391,10 @@ class MainActivity : ComponentActivity() {
                 UpdateBanner(r)
                 Spacer(Modifier.height(16.dp))
             }
+            if (update == null && !autoMarked) {
+                HiddenBanner()
+                Spacer(Modifier.height(16.dp))
+            }
             Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Wordmark()
                 Spacer(Modifier.weight(1f))
@@ -870,6 +874,26 @@ class MainActivity : ComponentActivity() {
             IconButton(onClick = { muteBannerDismissed = true }) {
                 Icon(painterResource(R.drawable.ic_ms_close), "Dismiss", tint = Brand.Muted, modifier = Modifier.size(20.dp))
             }
+        }
+    }
+
+    /** SunnyTV lost its place in Android Auto (usually after installing an APK by hand). */
+    @Composable
+    private fun HiddenBanner() {
+        Row(
+            Modifier.fillMaxWidth().background(Brand.Raised, RoundedCornerShape(16.dp))
+                .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Hidden in Android Auto", style = MaterialTheme.typography.bodyMedium)
+                autoError?.let { Text(it, color = Brand.Muted, style = MaterialTheme.typography.bodySmall) }
+            }
+            Button(
+                onClick = { installForAuto() }, enabled = autoBusy == null,
+                shape = RoundedCornerShape(12.dp), modifier = Modifier.height(40.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Brand.Sun, contentColor = Brand.Ground),
+            ) { Text(autoBusy ?: "Fix") }
         }
     }
 
