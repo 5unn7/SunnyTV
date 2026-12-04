@@ -110,13 +110,33 @@ class Adb private constructor(ctx: Context) : AbsAdbConnectionManager() {
             return runCatching { get(ctx).pair(host, port, code.trim()) }.getOrDefault(false)
         }
 
-        /** Connects (Wireless debugging must be on) and runs one shell command. Blocking. */
-        fun shell(ctx: Context, command: String): String? = runCatching {
-            val adb = get(ctx)
-            if (!adb.isConnected) adb.autoConnect(ctx.applicationContext, 8_000)
-            adb.openStream("shell:$command").use { s ->
-                s.openInputStream().use { it.readBytes().toString(Charsets.UTF_8) }
+        /** Why the last [shell] call failed, for the error report and the on-screen message. */
+        @Volatile var lastError: String? = null
+            private set
+
+        /**
+         * Connects (Wireless debugging must be on) and runs one shell command. Blocking.
+         * A connection left over from earlier goes stale when Wireless debugging restarts
+         * or the network changes, so a failed try reconnects from scratch once.
+         */
+        @Synchronized
+        fun shell(ctx: Context, command: String): String? {
+            for (attempt in 0..1) {
+                val result = runCatching {
+                    val adb = get(ctx)
+                    if (attempt > 0 || !adb.isConnected) {
+                        runCatching { adb.disconnect() }
+                        check(adb.autoConnect(ctx.applicationContext, 10_000)) { "couldn't find Wireless debugging on this network" }
+                    }
+                    adb.openStream("shell:$command").use { s ->
+                        s.openInputStream().use { it.readBytes().toString(Charsets.UTF_8) }
+                    }
+                }
+                result.onSuccess { lastError = null; return it }
+                lastError = result.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName }
             }
-        }.getOrNull()
+            com.sunnytv.app.CrashLog.note(ctx, "Wireless debugging: $lastError")
+            return null
+        }
     }
 }
