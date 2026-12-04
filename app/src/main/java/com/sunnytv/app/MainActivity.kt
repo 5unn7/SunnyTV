@@ -205,12 +205,15 @@ class MainActivity : ComponentActivity() {
                     if (viaShell) {
                         val cmd = PlayInstall.shellCommand(this)
                         val out = cmd?.let { Adb.shell(this, it) }
+                        if (out != null && out.contains("Error")) CrashLog.note(this, "Install for Android Auto: $out")
                         runOnUiThread {
                             autoBusy = null
-                            if (out == null || out.contains("Error")) {
-                                autoError = "Turn on Wireless debugging, then try again"
-                                updating = false
+                            when {
+                                cmd == null -> autoError = "No system installer found"
+                                out == null -> autoError = "Couldn't reach Wireless debugging (${Adb.lastError ?: "no answer"}). Turn it off and on, then try again"
+                                out.contains("Error") -> autoError = out.lineSequence().firstOrNull { "Error" in it }?.trim()
                             }
+                            if (autoError != null) updating = false
                         }
                     } else runOnUiThread {
                         autoBusy = null
@@ -888,6 +891,9 @@ class MainActivity : ComponentActivity() {
             Column(Modifier.weight(1f)) {
                 Text("Hidden in Android Auto", style = MaterialTheme.typography.bodyMedium)
                 autoError?.let { Text(it, color = Brand.Muted, style = MaterialTheme.typography.bodySmall) }
+            }
+            if (autoError != null && autoBusy == null) {
+                TextButton(onClick = { installForAuto(viaShell = false) }) { Text("Other way", color = Brand.Muted) }
             }
             Button(
                 onClick = { installForAuto() }, enabled = autoBusy == null,
