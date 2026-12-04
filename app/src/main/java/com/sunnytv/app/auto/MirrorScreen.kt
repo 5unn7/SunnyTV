@@ -37,13 +37,33 @@ class MirrorScreen(carContext: CarContext) : Screen(carContext) {
     private var stable: android.graphics.Rect? = null
     private var visible: android.graphics.Rect? = null
 
-    /** The stable area never moves when buttons fade in and out, so video doesn't jump. */
+    private var surfaceW = 0
+    private var surfaceH = 0
+    private val applyNow = Runnable { CarPlayer.setArea(contentArea()) }
+
+    /** Waits for Android Auto's layout to settle, so buttons fading in and out don't resize video. */
     private fun applyArea() {
-        CarPlayer.setArea(stable?.takeIf { !it.isEmpty } ?: visible)
+        main.removeCallbacks(applyNow)
+        main.postDelayed(applyNow, 400)
+    }
+
+    /**
+     * Single pane: the whole car screen. Dual pane (a media card beside SunnyTV): the full
+     * height, but only the width beside the card. Android Auto's small floating buttons
+     * are ignored, so content never shrinks just because a button is showing.
+     */
+    private fun contentArea(): android.graphics.Rect? {
+        if (surfaceW <= 0 || surfaceH <= 0) return null
+        val free = listOfNotNull(visible, stable).filter { !it.isEmpty }
+            .minByOrNull { it.width() } ?: return null
+        val covered = surfaceW - free.width()
+        if (covered < surfaceW * 0.18f) return null
+        return android.graphics.Rect(free.left, 0, free.right, surfaceH)
     }
 
     private val surfaceCallback = object : SurfaceCallback {
         override fun onSurfaceAvailable(container: SurfaceContainer) = safe {
+            surfaceW = container.width; surfaceH = container.height
             ProjectionHolder.attachSurface(container.surface, container.width, container.height, container.dpi)
         }
         override fun onSurfaceDestroyed(container: SurfaceContainer) = safe { ProjectionHolder.detachSurface() }
