@@ -27,7 +27,7 @@ import com.sunnytv.app.MainActivity
 class MirrorScreen(carContext: CarContext) : Screen(carContext) {
 
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
-    private val refresh: () -> Unit = { main.post { safe { invalidate() } } }
+    private val refresh: () -> Unit = { main.post { safe { checkEnded(); invalidate() } } }
 
     /** Car callbacks must never throw: Android Auto ends the app with "unexpected error". */
     private fun safe(block: () -> Unit) {
@@ -144,9 +144,7 @@ class MirrorScreen(carContext: CarContext) : Screen(carContext) {
             })
             strip.addAction(iconAction(R.drawable.ic_ms_stop) { AutoMirrorService.stop(carContext) })
         } else {
-            strip.addAction(Action.Builder().setTitle("Apps")
-                .setOnClickListener { screenManager.push(AppsScreen(carContext)) }.build())
-            strip.addAction(iconAction(R.drawable.ic_ms_cast) { openPhoneApp() })
+            strip.addAction(iconAction(R.drawable.ic_ms_arrow_back) { leave() })
         }
 
         val builder = NavigationTemplate.Builder().setActionStrip(strip.build())
@@ -156,16 +154,32 @@ class MirrorScreen(carContext: CarContext) : Screen(carContext) {
         }
         if (!playing && !ProjectionHolder.isCapturing) {
             // Shown over the empty surface until the phone starts sharing.
-            builder.setNavigationInfo(MessageInfo.Builder("Open an app or mirror your phone").build())
+            builder.setNavigationInfo(MessageInfo.Builder("Allow on your phone").build())
         }
         return builder.build()
     }
 
-    /** Asks the phone to open SunnyTV so the user can grant screen capture. */
-    private fun openPhoneApp() {
-        val i = Intent(carContext, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            .putExtra(MainActivity.EXTRA_START_AUTO, true)
-        runCatching { carContext.startActivity(i) }
+    /** Something was on the car screen and has ended: back to the SunnyTV home. */
+    private var hadContent = false
+
+    private fun checkEnded() {
+        val now = CarApps.active || CarPlayer.nowPlaying != null || ProjectionHolder.isCapturing
+        if (now) hadContent = true else if (hadContent) leave()
+    }
+
+    private fun leave() {
+        if (screenManager.stackSize > 1 && screenManager.top === this) screenManager.pop()
+    }
+
+    private fun openPhoneApp() = openPhoneApp(carContext)
+
+    companion object {
+        /** Asks the phone to open SunnyTV so the user can grant screen capture. */
+        fun openPhoneApp(ctx: android.content.Context) {
+            val i = Intent(ctx, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra(MainActivity.EXTRA_START_AUTO, true)
+            runCatching { ctx.startActivity(i) }
+        }
     }
 }

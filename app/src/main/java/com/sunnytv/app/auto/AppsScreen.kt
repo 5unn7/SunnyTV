@@ -65,7 +65,8 @@ class AppsScreen(carContext: CarContext) : Screen(carContext) {
                 .setImage(CarIcon.Builder(IconCompat.createWithBitmap(a.icon)).build(), Row.IMAGE_TYPE_LARGE)
                 .setOnClickListener {
                     CarApps.start(carContext, a.component, a.label)
-                    screenManager.pop()
+                    screenManager.popToRoot()
+                    screenManager.push(MirrorScreen(carContext))
                 }
                 .build())
         }
