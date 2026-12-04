@@ -28,7 +28,7 @@ class SunnyCarAppService : CarAppService() {
             // Home first; straight to the car screen when something is already playing.
             val busy = CarApps.active || CarPlayer.nowPlaying != null || ProjectionHolder.isCapturing
             if (!busy) return HomeScreen(carContext)
-            screenManager.push(HomeScreen(carContext))
+            carContext.getCarService(androidx.car.app.ScreenManager::class.java).push(HomeScreen(carContext))
             return MirrorScreen(carContext)
         }
     }
