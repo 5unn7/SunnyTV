@@ -5,9 +5,10 @@ name: Release
 #    unsigned, to a draft release named build-<version>.
 # 2. With a signed dist/sunnytv-<version>.apk: publishes release v<version> with it.
 #    The in-app updater reads the latest published release.
+# Pushes to claude/** branches only build the unsigned draft, for testing before release.
 on:
   push:
-    branches: [release]
+    branches: [release, "claude/**"]
 
 permissions:
   contents: write
@@ -23,7 +24,7 @@ jobs:
         run: echo "VERSION=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)" >> "$GITHUB_ENV"
 
       - name: Publish signed APK
-        if: hashFiles(format('dist/sunnytv-{0}.apk', env.VERSION)) != ''
+        if: github.ref == 'refs/heads/release' && hashFiles(format('dist/sunnytv-{0}.apk', env.VERSION)) != ''
         run: |
           gh release view "v$VERSION" >/dev/null 2>&1 && { echo "v$VERSION already published"; exit 0; }
           gh release create "v$VERSION" "dist/sunnytv-$VERSION.apk" --target "$GITHUB_SHA" --latest \
