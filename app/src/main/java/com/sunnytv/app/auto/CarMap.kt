@@ -156,6 +156,8 @@ object CarMap {
     private val loading = mutableSetOf<String>()
     private val pool = Executors.newFixedThreadPool(4) { Thread(it, "sunny-map-tiles").apply { isDaemon = true } }
 
+    private val retry = Runnable { redraw() }
+
     private fun key(dark: Boolean, z: Int, x: Int, y: Int) = "${if (dark) "d" else "l"}/$z/$x/$y"
 
     private fun tile(dark: Boolean, z: Int, x: Int, y: Int): Bitmap? {
@@ -166,6 +168,8 @@ object CarMap {
             val bmp = runCatching { fetch(dark, z, x, y) }.getOrNull()
             synchronized(loading) { loading.remove(k) }
             if (bmp != null) { cache.put(k, bmp); main.post { redraw() } }
+            // Offline or a server hiccup: try again shortly, so the map fills in once the network is back.
+            else main.removeCallbacks(retry).also { main.postDelayed(retry, 5000) }
         }
         return null
     }
