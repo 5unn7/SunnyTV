@@ -96,6 +96,48 @@ object CarPlayer {
         else if (nowPlaying != null) pending?.let { show(it) }
         else if (card != null) card?.let { showCard(it.first, it.second) }
         else if (mirrorWanted) mirrorSink?.let { showMirror(it) }
+        else if (homeWanted) showHomeNow()
+    }
+
+    // --- Home: the live map with SunnyTV's actions on top ----------------------
+
+    private var homeWanted = false
+    private var homeDark = true
+    private var map: CarMap.MapView? = null
+
+    /** The map home is on the car screen right now. */
+    val isHome: Boolean get() = map != null
+
+    /** Shows the map home whenever nothing else is on the car screen. */
+    fun showHome(dark: Boolean) = onMain {
+        val changed = dark != homeDark
+        homeWanted = true
+        homeDark = dark
+        if (map == null || changed) { if (idle) showHomeNow() }
+    }
+
+    private val idle: Boolean get() = !appsWanted && nowPlaying == null && card == null && !mirrorWanted
+
+    /** Nothing left to show: back to the home, or let go of the car screen. */
+    private fun goIdle() {
+        if (!idle) return // Something else owns the car screen and shows itself.
+        if (homeWanted && surface != null) { if (map == null) showHomeNow() } else tearDownDisplay()
+    }
+
+    private fun showHomeNow() {
+        val p = presentationOnCar() ?: return
+        val ctx = p.context
+        val root = FrameLayout(ctx).apply { setBackgroundColor(Color.BLACK) }
+        // The map runs under Android Auto's own cards; the actions stay in the free area.
+        val m = CarHome.mapView(ctx, homeDark)
+        root.addView(m, FrameLayout.LayoutParams(-1, -1))
+        val o = CarHome.overlayView(ctx, homeDark)
+        root.addView(o, placement())
+        content = o
+        map = m
+        p.setContentView(root)
+        p.show()
+        edgeToEdge(p)
     }
 
     // --- Where content goes ------------------------------------------------------
@@ -143,6 +185,8 @@ object CarPlayer {
         if (appView != null) return@onMain
         val p = presentationOnCar() ?: return@onMain
         val tv = TextureView(p.context)
+        // Says what is happening until the app draws its first frame.
+        val opening = CarHome.openingView(p.context, CarApps.label)
         tv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             private var own: Surface? = null
             override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
@@ -160,10 +204,16 @@ object CarPlayer {
                 own?.release(); own = null
                 return true
             }
-            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
+                if (opening.parent != null) (opening.parent as ViewGroup).removeView(opening)
+            }
         }
         appView = tv
-        p.setContentView(rooted(p, tv))
+        val box = FrameLayout(p.context).apply {
+            addView(tv, FrameLayout.LayoutParams(-1, -1))
+            addView(opening, FrameLayout.LayoutParams(-1, -1))
+        }
+        p.setContentView(rooted(p, box))
         p.show()
         edgeToEdge(p)
     }
@@ -219,7 +269,7 @@ object CarPlayer {
         mirrorWanted = false
         mirrorSink = null
         card = null
-        if (nowPlaying == null) tearDownDisplay()
+        if (nowPlaying == null) goIdle()
     }
 
     /** The phone's screen size right now, in its current orientation. */
@@ -299,7 +349,7 @@ object CarPlayer {
     fun hideCard() = onMain {
         if (card == null) return@onMain
         card = null
-        if (nowPlaying == null) tearDownDisplay()
+        if (nowPlaying == null) goIdle()
     }
 
     /** A fresh presentation on our private display over the car surface. */
@@ -349,8 +399,8 @@ object CarPlayer {
         pending = null
         nowPlaying = null
         isPaused = false
-        tearDownDisplay()
         card = null
+        goIdle()
         ProjectionHolder.setPlayerActive(false)
         notifyListeners()
     }
@@ -365,7 +415,14 @@ object CarPlayer {
         down.recycle(); up.recycle()
     }
 
-    fun scroll(dx: Float, dy: Float) = onMain { web?.scrollBy(dx.toInt(), dy.toInt()) }
+    /** Drags pan the map on the home, or scroll a web page. */
+    fun scroll(dx: Float, dy: Float) = onMain {
+        val m = map
+        if (m != null) CarMap.pan(dx, dy, m.tileSize) else web?.scrollBy(dx.toInt(), dy.toInt())
+    }
+
+    /** Pinch zooms the map on the home. */
+    fun scale(factor: Float) = onMain { if (map != null) CarMap.scale(factor) }
 
     private fun show(uri: Uri) {
         val ctx = app ?: return
@@ -426,6 +483,7 @@ object CarPlayer {
         videoView = null
         mirrorView = null
         appView = null
+        map = null
         content = null
         unwatchRotation()
         web?.destroy(); web = null

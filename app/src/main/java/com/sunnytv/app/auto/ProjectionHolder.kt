@@ -35,6 +35,7 @@ object ProjectionHolder {
         display?.release(); display = null
         projection = p
         paused = false
+        if (p != null) CarHome.stopWaiting()
         update()
     }
 

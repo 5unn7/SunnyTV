@@ -15,6 +15,8 @@ import androidx.car.app.model.Template
 import androidx.core.graphics.drawable.IconCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
+import com.sunnytv.app.MainActivity
+import com.sunnytv.app.R
 import com.sunnytv.app.install.PairingService
 import kotlin.concurrent.thread
 
@@ -45,13 +47,17 @@ class AppsScreen(carContext: CarContext) : Screen(carContext) {
     }
 
     private fun build(): Template {
-        if (!CarApps.ready) {
-            val text = when {
-                CarApps.preparing -> "Starting the car screen"
-                PairingService.isPaired(carContext) -> "Turn on Wireless debugging on your phone"
-                else -> "Set up on your phone in Settings, Apps on the car screen"
-            }
-            return MessageTemplate.Builder(text).setTitle("Apps").setHeaderAction(Action.BACK).build()
+        // Apps can open once the one-time setup on the phone is done. The car link itself
+        // starts in the background, and the car screen says "Opening" until the app shows.
+        if (!PairingService.isPaired(carContext)) {
+            return MessageTemplate.Builder("Set up once on your phone, then pick an app here")
+                .setTitle("Apps")
+                .setHeaderAction(Action.BACK)
+                .setIcon(CarIcon.Builder(IconCompat.createWithResource(carContext, R.drawable.ic_ms_smartphone)).build())
+                .addAction(Action.Builder().setTitle("Open on phone").setOnClickListener {
+                    CarScreen.openPhoneApp(carContext) { putExtra(MainActivity.EXTRA_OPEN_SETUP, true) }
+                }.build())
+                .build()
         }
         val list = entries
             ?: return ListTemplate.Builder().setTitle("Apps").setHeaderAction(Action.BACK).setLoading(true).build()
@@ -66,7 +72,6 @@ class AppsScreen(carContext: CarContext) : Screen(carContext) {
                 .setOnClickListener {
                     CarApps.start(carContext, a.component, a.label)
                     screenManager.popToRoot()
-                    screenManager.push(MirrorScreen(carContext))
                 }
                 .build())
         }

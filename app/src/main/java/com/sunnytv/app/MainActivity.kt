@@ -62,6 +62,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.drawable.toBitmap
 import com.sunnytv.app.auto.Landscape
 import com.sunnytv.app.auto.ProjectionHolder
+import com.sunnytv.app.auto.CarHome
+import com.sunnytv.app.auto.CarMap
 import com.sunnytv.app.privacy.ForegroundWatcher
 import com.sunnytv.app.ui.Brand
 import com.sunnytv.app.ui.SunnyTheme
@@ -99,6 +101,10 @@ class MainActivity : ComponentActivity() {
     private var carAppsReady by mutableStateOf(false)
     private var carAppsPreparing by mutableStateOf(false)
 
+    /** Which phone page is open; the car can ask for one (setup) too. */
+    private var page by mutableStateOf("home")
+    private var showSetup by mutableStateOf(false)
+
     private val playerChanged: () -> Unit = {
         runOnUiThread {
             appOnCar = if (CarApps.active) CarApps.label else null
@@ -131,7 +137,23 @@ class MainActivity : ComponentActivity() {
             val whole = wholeScreen || !canShareOneApp
             AutoMirrorService.start(this, res.resultCode, res.data!!, whole, whole && muting)
             casting = true
+        } else {
+            // The car is showing "Approve on your phone": tell it the answer was no.
+            CarHome.shareDeclined()
         }
+    }
+
+    /** Requests from the car screen that need the phone: location for the map, or setup. */
+    private fun handleCarAsk(i: Intent?) {
+        if (i?.getBooleanExtra(EXTRA_ASK_LOCATION, false) == true && !CarMap.hasLocationAccess(this)) {
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 3)
+        }
+        if (i?.getBooleanExtra(EXTRA_OPEN_SETUP, false) == true) { page = "settings"; showSetup = true }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 3) { CarMap.init(this); CarMap.refreshLocation(); CarHome.changed() }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -144,12 +166,12 @@ class MainActivity : ComponentActivity() {
         CarApps.listeners.add(playerChanged)
         PairingService.listeners.add(pairingChanged)
         handleShare(intent)
+        handleCarAsk(intent)
         val fromCar = intent?.getBooleanExtra(EXTRA_START_AUTO, false) == true
 
         setContent {
             SunnyTheme {
                 var accepted by remember { mutableStateOf(prefs.getBoolean("notice_ok", false)) }
-                var page by remember { mutableStateOf("home") }
                 BackHandler(enabled = page != "home") { page = if (page == "help-from-settings") "settings" else "home" }
                 Surface(Modifier.fillMaxSize()) {
                     when {
@@ -242,6 +264,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleShare(intent)
+        handleCarAsk(intent)
         if (intent.getBooleanExtra(EXTRA_START_AUTO, false) && prefs.getBoolean("notice_ok", false)) startCasting()
     }
 
@@ -941,7 +964,6 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun SettingsScreen(onBack: () -> Unit, onHelp: () -> Unit) {
-        var showSetup by remember { mutableStateOf(false) }
         if (showSetup) SetupSheet { showSetup = false }
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState())
@@ -1214,5 +1236,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    companion object { const val EXTRA_START_AUTO = "start_auto" }
+    companion object {
+        const val EXTRA_START_AUTO = "start_auto"
+        const val EXTRA_ASK_LOCATION = "ask_location"
+        const val EXTRA_OPEN_SETUP = "open_setup"
+    }
 }

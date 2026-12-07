@@ -2,6 +2,7 @@ package com.sunnytv.app.auto
 
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.content.res.Configuration
 import androidx.car.app.CarAppService
 import androidx.car.app.Screen
 import androidx.car.app.Session
@@ -24,12 +25,13 @@ class SunnyCarAppService : CarAppService() {
         }
 
     override fun onCreateSession(): Session = object : Session() {
-        override fun onCreateScreen(intent: Intent): Screen {
-            // Home first; straight to the car screen when something is already playing.
-            val busy = CarApps.active || CarPlayer.nowPlaying != null || ProjectionHolder.isCapturing
-            if (!busy) return HomeScreen(carContext)
-            carContext.getCarService(androidx.car.app.ScreenManager::class.java).push(HomeScreen(carContext))
-            return MirrorScreen(carContext)
+        private var screen: CarScreen? = null
+
+        // One screen: the map home, which turns into whatever is playing and back.
+        override fun onCreateScreen(intent: Intent): Screen = CarScreen(carContext).also { screen = it }
+
+        override fun onCarConfigurationChanged(newConfiguration: Configuration) {
+            screen?.onDarkModeChanged()
         }
     }
 }
