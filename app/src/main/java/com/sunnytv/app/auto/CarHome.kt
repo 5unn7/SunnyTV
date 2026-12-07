@@ -47,13 +47,13 @@ object CarHome {
     var apps: List<AppCatalog.Entry> = emptyList()
         set(value) { field = value; changed() }
 
-    private var overlay: Overlay? = null
+    private var shown: Overlay? = null
 
     /** The car screen's buttons follow the home's state too. */
     val listeners = mutableSetOf<() -> Unit>()
 
     fun changed() = main.post {
-        overlay?.render()
+        shown?.render()
         listeners.toList().forEach { it() }
     }
 
@@ -74,13 +74,13 @@ object CarHome {
     fun show(message: String) {
         main.post {
             banner = message
-            overlay?.render()
+            shown?.render()
             listeners.toList().forEach { it() }
             main.removeCallbacks(clearBanner)
             main.postDelayed(clearBanner, 6000)
         }
     }
-    private val clearBanner = Runnable { banner = null; overlay?.render() }
+    private val clearBanner = Runnable { banner = null; shown?.render() }
 
     /** The base layer: the map, edge to edge. */
     fun mapView(ctx: Context, dark: Boolean): CarMap.MapView {
@@ -89,7 +89,7 @@ object CarHome {
     }
 
     /** Everything on top of the map, placed in the area Android Auto keeps free. */
-    fun overlayView(ctx: Context, dark: Boolean): View = Overlay(ctx, dark).also { overlay = it }
+    fun overlayView(ctx: Context, dark: Boolean): View = Overlay(ctx, dark).also { shown = it }
 
     /** A view shown while an app opens on the car, until its first frame arrives. */
     fun openingView(ctx: Context, label: String?): View {
@@ -130,7 +130,7 @@ object CarHome {
         }
 
         override fun onDetachedFromWindow() {
-            if (overlay === this) overlay = null
+            if (shown === this) shown = null
             super.onDetachedFromWindow()
         }
 

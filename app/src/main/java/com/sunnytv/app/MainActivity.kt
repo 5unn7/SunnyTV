@@ -151,7 +151,7 @@ class MainActivity : ComponentActivity() {
         if (i?.getBooleanExtra(EXTRA_OPEN_SETUP, false) == true) { page = "settings"; showSetup = true }
     }
 
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == 3) { CarMap.init(this); CarMap.refreshLocation(); CarHome.changed() }
     }
