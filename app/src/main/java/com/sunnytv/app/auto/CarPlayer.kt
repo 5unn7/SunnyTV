@@ -259,7 +259,7 @@ object CarPlayer {
             override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
         }
         mirrorView = tv
-        content = android.graphics.RectF(0f, 0f, 1f, 1f); candidate = null
+        picture = android.graphics.RectF(0f, 0f, 1f, 1f); candidate = null
         p.setContentView(rooted(p, tv))
         p.show()
         edgeToEdge(p)
@@ -294,7 +294,7 @@ object CarPlayer {
                 val ow = srcW; val oh = srcH
                 readSource()
                 if (ow == srcW && oh == srcH) return
-                content = android.graphics.RectF(0f, 0f, 1f, 1f); candidate = null
+                picture = android.graphics.RectF(0f, 0f, 1f, 1f); candidate = null
                 val tv = mirrorView ?: return
                 val s = mirrorSurface ?: return
                 tv.surfaceTexture?.setDefaultBufferSize(srcW, srcH)
@@ -324,7 +324,7 @@ object CarPlayer {
         val cw = srcW.toFloat(); val ch = srcH.toFloat()
         // The phone's own black bars (a 16:9 video on a taller phone screen) are not
         // content: size the picture by what is inside them, so video reaches the car's edges.
-        val c = content
+        val c = picture
         val ccw = cw * c.width(); val cch = ch * c.height()
         val crop = fill && ccw > cch
         val fit = minOf(vw / ccw, vh / cch)
@@ -339,7 +339,7 @@ object CarPlayer {
     // --- Finding the picture inside the phone's black bars -----------------------
 
     /** The part of the phone picture that is not black bars, as fractions of it. */
-    private var content = android.graphics.RectF(0f, 0f, 1f, 1f)
+    private var picture = android.graphics.RectF(0f, 0f, 1f, 1f)
     private var candidate: android.graphics.RectF? = null
 
     private val measure = object : Runnable {
@@ -371,12 +371,12 @@ object CarPlayer {
         fun near(a: android.graphics.RectF, o: android.graphics.RectF) =
             kotlin.math.abs(a.left - o.left) < 0.03f && kotlin.math.abs(a.right - o.right) < 0.03f &&
                 kotlin.math.abs(a.top - o.top) < 0.03f && kotlin.math.abs(a.bottom - o.bottom) < 0.03f
-        if (near(found, content)) { candidate = null; return }
+        if (near(found, picture)) { candidate = null; return }
         // Bigger content shows at once; smaller must hold for two looks, so a fade doesn't zoom in.
-        val grows = found.contains(content) || found.width() * found.height() > content.width() * content.height()
+        val grows = found.contains(picture) || found.width() * found.height() > picture.width() * picture.height()
         val prev = candidate
         if (grows || (prev != null && near(prev, found))) {
-            content = found; candidate = null; layoutMirror()
+            picture = found; candidate = null; layoutMirror()
         } else candidate = found
     }
 

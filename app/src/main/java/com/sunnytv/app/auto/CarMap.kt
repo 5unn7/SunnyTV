@@ -29,6 +29,7 @@ import com.google.android.gms.maps.MapView
 import com.google.android.gms.maps.model.CameraPosition
 import com.google.android.gms.maps.model.LatLng
 import com.google.android.gms.maps.model.MapColorScheme
+import com.google.android.gms.maps.model.MapStyleOptions
 import com.sunnytv.app.BuildConfig
 import java.io.File
 import java.net.HttpURLConnection
@@ -124,7 +125,7 @@ object CarMap {
             lat = l.latitude; lon = l.longitude; hasCamera = true
             app?.getSharedPreferences("car_map", Context.MODE_PRIVATE)?.edit()
                 ?.putFloat("lat", lat.toFloat())?.putFloat("lon", lon.toFloat())?.apply()
-            google?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(lat, lon), zoom.toFloat()))
+            google?.let { followCamera(it, l) }
         }
         redraw()
     }
@@ -147,6 +148,47 @@ object CarMap {
     /** Keeps the Google logo clear of the actions: the map's free area, in map pixels. */
     fun setInsets(left: Int, top: Int, right: Int, bottom: Int) { google?.setPadding(left, top, right, bottom) }
 
+    /** Tilt for the 3D view: buildings stand up, the road ahead stretches out. */
+    private const val TILT = 60f
+    private const val FOLLOW_ZOOM = 17f
+
+    /** Behind the car, looking the way it drives, like a car's own map. */
+    private fun followCamera(map: GoogleMap, l: Location) {
+        val moving = l.hasBearing() && l.hasSpeed() && l.speed > 1.5f
+        val z = map.cameraPosition.zoom.let { if (it < 14f) FOLLOW_ZOOM else it }
+        map.animateCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder()
+            .target(LatLng(l.latitude, l.longitude)).zoom(z).tilt(TILT)
+            .bearing(if (moving) l.bearing else map.cameraPosition.bearing).build()), 900, null)
+    }
+
+    /** Calm, Tesla-like styling: quiet roads, no business pins, soft labels. */
+    private fun style(dark: Boolean): String {
+        val land = if (dark) "#16181c" else "#eef0f3"
+        val road = if (dark) "#2a2d33" else "#ffffff"
+        val highway = if (dark) "#3a3e46" else "#dde2e8"
+        val water = if (dark) "#0b0d10" else "#c8d5e2"
+        val label = if (dark) "#8b9099" else "#5f6672"
+        val halo = if (dark) "#16181c" else "#eef0f3"
+        val park = if (dark) "#1a1f1c" else "#e2ebe1"
+        val building = if (dark) "#23262c" else "#e2e5ea"
+        return """[
+          {"elementType":"geometry","stylers":[{"color":"$land"}]},
+          {"elementType":"labels.icon","stylers":[{"visibility":"off"}]},
+          {"elementType":"labels.text.fill","stylers":[{"color":"$label"}]},
+          {"elementType":"labels.text.stroke","stylers":[{"color":"$halo"}]},
+          {"featureType":"poi","stylers":[{"visibility":"off"}]},
+          {"featureType":"poi.park","elementType":"geometry","stylers":[{"visibility":"on"},{"color":"$park"}]},
+          {"featureType":"transit","stylers":[{"visibility":"off"}]},
+          {"featureType":"administrative","elementType":"geometry","stylers":[{"visibility":"off"}]},
+          {"featureType":"landscape.man_made","elementType":"geometry","stylers":[{"color":"$building"}]},
+          {"featureType":"road","elementType":"geometry","stylers":[{"color":"$road"}]},
+          {"featureType":"road.highway","elementType":"geometry","stylers":[{"color":"$highway"}]},
+          {"featureType":"road","elementType":"geometry.stroke","stylers":[{"visibility":"off"}]},
+          {"featureType":"water","elementType":"geometry","stylers":[{"color":"$water"}]},
+          {"featureType":"water","elementType":"labels","stylers":[{"visibility":"off"}]}
+        ]"""
+    }
+
     @SuppressLint("MissingPermission")
     private fun showMyLocation(ctx: Context, map: GoogleMap) {
         if (hasLocationAccess(ctx)) runCatching { map.isMyLocationEnabled = true }
@@ -158,7 +200,8 @@ object CarMap {
         private val view = MapView(context, GoogleMapOptions()
             .compassEnabled(false).mapToolbarEnabled(false).zoomControlsEnabled(false)
             .rotateGesturesEnabled(false).tiltGesturesEnabled(false)
-            .camera(CameraPosition.fromLatLngZoom(LatLng(lat, lon), zoom.toFloat())))
+            .camera(CameraPosition.Builder().target(LatLng(lat, lon))
+                .zoom(if (zoom < 10.0) zoom.toFloat() else FOLLOW_ZOOM).tilt(if (zoom < 10.0) 0f else TILT).build()))
         private var live = false
 
         init { addView(view, LayoutParams(-1, -1)) }
@@ -172,6 +215,7 @@ object CarMap {
                 if (!live) return@getMapAsync
                 google = map
                 map.mapColorScheme = if (dark) MapColorScheme.DARK else MapColorScheme.LIGHT
+                runCatching { map.setMapStyle(MapStyleOptions(style(dark))) }
                 map.uiSettings.isMyLocationButtonEnabled = false
                 map.uiSettings.isIndoorLevelPickerEnabled = false
                 map.uiSettings.setAllGesturesEnabled(false)
@@ -181,6 +225,7 @@ object CarMap {
                     lat = c.target.latitude; lon = c.target.longitude; zoom = c.zoom.toDouble()
                 }
                 showMyLocation(context, map)
+                fix?.let { if (follow) followCamera(map, it) }
                 CarHome.changed() // Re-applies the insets now that the map exists.
             }
             startLocation()
@@ -226,7 +271,7 @@ object CarMap {
         follow = true
         fix?.let { lat = it.latitude; lon = it.longitude; hasCamera = true }
         if (zoom < 13.0) zoom = 15.5
-        google?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(lat, lon), zoom.toFloat()))
+        google?.let { g -> fix?.let { followCamera(g, it) } ?: g.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(lat, lon), zoom.toFloat())) }
         redraw()
     }
 

@@ -53,6 +53,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("androidx.car.app:app:1.4.0")
     implementation("com.google.android.gms:play-services-maps:19.2.0")
+    implementation("androidx.fragment:fragment-ktx:1.8.5") // Play services pulls an old Fragment; Activity Result needs 1.3+
     implementation("androidx.media3:media3-exoplayer:1.5.0")
     implementation("androidx.media3:media3-exoplayer-hls:1.5.0")
     implementation("androidx.media3:media3-exoplayer-dash:1.5.0")
