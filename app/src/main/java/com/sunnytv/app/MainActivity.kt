@@ -192,10 +192,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun installUpdate(r: Updater.Release) {
-        if (Updater.needsInstallPermission(this)) { Updater.openInstallPermission(this); return }
+    /** Why the last update attempt stopped, shown under the Update button. */
+    private var updateError by mutableStateOf<String?>(null)
+
+    private fun installUpdate(r: Updater.Release, viaShell: Boolean = adbPaired && PlayInstall.shellSupported) {
+        if (!viaShell && Updater.needsInstallPermission(this)) { Updater.openInstallPermission(this); return }
         updating = true
-        Updater.download(this, r) { file -> installForAuto(file) }
+        updateError = null
+        thread(name = "sunny-update-download") {
+            runCatching { Updater.download(this, r) }
+                .onSuccess { file -> runOnUiThread { installForAuto(file, viaShell) } }
+                .onFailure { e ->
+                    CrashLog.note(this, "Update download: $e")
+                    runOnUiThread { updating = false; updateError = "Download failed. Check your connection and try again" }
+                }
+        }
     }
 
     // --- Show in Android Auto -------------------------------------------------
@@ -222,7 +233,11 @@ class MainActivity : ComponentActivity() {
         autoBusy = "Preparing"
         thread(name = "sunny-install") {
             runCatching { if (apk != null) PlayInstall.stage(this, apk) else PlayInstall.stageSelf(this) }
-                .onFailure { runOnUiThread { autoBusy = null; updating = false; autoError = "Couldn't prepare the install" } }
+                .onFailure { runOnUiThread {
+                    autoBusy = null; autoError = "Couldn't prepare the install"
+                    if (updating) updateError = autoError
+                    updating = false
+                } }
                 .onSuccess {
                     if (viaShell) {
                         val cmd = PlayInstall.shellCommand(this)
@@ -235,14 +250,16 @@ class MainActivity : ComponentActivity() {
                                 out == null -> autoError = "Couldn't reach Wireless debugging (${Adb.lastError ?: "no answer"}). Turn it off and on, then try again"
                                 out.contains("Error") -> autoError = out.lineSequence().firstOrNull { "Error" in it }?.trim()
                             }
-                            if (autoError != null) updating = false
+                            if (autoError != null && updating) updateError = autoError
+                            updating = false
                         }
                     } else runOnUiThread {
                         autoBusy = null
                         autoTried = true
                         prefs.edit().putBoolean("auto_tried", true).apply()
                         runCatching { startActivity(PlayInstall.appIntent(this).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                            .onFailure { autoError = "No installer found"; updating = false }
+                            .onFailure { autoError = "No installer found"; if (updating) updateError = autoError }
+                        updating = false
                     }
                 }
         }
@@ -933,13 +950,18 @@ class MainActivity : ComponentActivity() {
                 .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Version ${r.version} is ready", style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.weight(1f))
+            Column(Modifier.weight(1f)) {
+                Text("Version ${r.version} is ready", style = MaterialTheme.typography.bodyMedium)
+                updateError?.let { Text(it, color = Brand.Muted, style = MaterialTheme.typography.bodySmall) }
+            }
+            if (updateError != null && !updating && adbPaired && PlayInstall.shellSupported) {
+                TextButton(onClick = { installUpdate(r, viaShell = false) }) { Text("Other way", color = Brand.Muted) }
+            }
             Button(
                 onClick = { installUpdate(r) }, enabled = !updating,
                 shape = RoundedCornerShape(12.dp), modifier = Modifier.height(40.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Brand.Sun, contentColor = Brand.Ground),
-            ) { Text(if (updating) "Downloading" else "Update") }
+            ) { Text(when { updating -> "Downloading"; updateError != null -> "Try again"; else -> "Update" }) }
         }
     }
 
@@ -1011,7 +1033,7 @@ class MainActivity : ComponentActivity() {
                 val r = update
                 SettingsRow(R.drawable.ic_ms_system_update, "Version ${BuildConfig.VERSION_NAME}",
                     sub = when {
-                        r != null -> "Version ${r.version} is ready"
+                        r != null -> updateError ?: "Version ${r.version} is ready"
                         updateState == UpdateState.UpToDate -> "Up to date"
                         updateState == UpdateState.Failed -> "Couldn't check"
                         else -> null
@@ -1021,7 +1043,7 @@ class MainActivity : ComponentActivity() {
                             onClick = { installUpdate(r) }, enabled = !updating,
                             shape = RoundedCornerShape(12.dp), modifier = Modifier.height(40.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = Brand.Sun, contentColor = Brand.Ground),
-                        ) { Text(if (updating) "Downloading" else "Update") }
+                        ) { Text(when { updating -> "Downloading"; updateError != null -> "Try again"; else -> "Update" }) }
                         updateState == UpdateState.Checking ->
                             CircularProgressIndicator(Modifier.size(22.dp), color = Brand.Sun, strokeWidth = 2.dp)
                         else -> TextButton(onClick = ::checkForUpdate) {

@@ -1,13 +1,8 @@
 package com.sunnytv.app.update
 
-import android.app.DownloadManager
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.net.Uri
-import android.os.Build
-import android.os.Environment
 import android.provider.Settings
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -59,29 +54,31 @@ object Updater {
         Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${ctx.packageName}"))
     )
 
-    /** Downloads the APK, then hands the file to [onDone] on the main thread. */
-    fun download(ctx: Context, release: Release, onDone: (java.io.File) -> Unit) {
-        val app = ctx.applicationContext
-        val dm = app.getSystemService(DownloadManager::class.java)
-        val name = "sunnytv-${release.version}.apk"
-        val file = java.io.File(app.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), name)
-        file.delete()
-        val id = dm.enqueue(
-            DownloadManager.Request(Uri.parse(release.apkUrl))
-                .setTitle("SunnyTV ${release.version}")
-                .setMimeType("application/vnd.android.package-archive")
-                .setDestinationInExternalFilesDir(app, Environment.DIRECTORY_DOWNLOADS, name)
-                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
-        )
-        val done = object : BroadcastReceiver() {
-            override fun onReceive(c: Context, i: Intent) {
-                if (i.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1) != id) return
-                app.unregisterReceiver(this)
-                if (file.exists() && file.length() > 0) onDone(file)
+    /**
+     * Downloads the APK into the app's own storage. Blocking: run off the main thread.
+     * A plain download (no DownloadManager), so a failure is an exception, never silence.
+     */
+    fun download(ctx: Context, release: Release): java.io.File {
+        val dir = java.io.File(ctx.cacheDir, "updates").apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() }
+        val file = java.io.File(dir, "sunnytv-${release.version}.apk")
+        var url = URL(release.apkUrl)
+        repeat(5) {
+            val c = (url.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15_000; readTimeout = 30_000; instanceFollowRedirects = false
             }
+            try {
+                when (c.responseCode) {
+                    in 300..399 -> { url = URL(url, c.getHeaderField("Location")); return@repeat }
+                    200 -> {
+                        c.inputStream.use { input -> file.outputStream().use { input.copyTo(it) } }
+                        check(file.length() > 0) { "empty download" }
+                        return file
+                    }
+                    else -> error("HTTP ${c.responseCode}")
+                }
+            } finally { c.disconnect() }
         }
-        val filter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
-        if (Build.VERSION.SDK_INT >= 33) app.registerReceiver(done, filter, Context.RECEIVER_EXPORTED)
-        else @Suppress("UnspecifiedRegisterReceiverFlag") app.registerReceiver(done, filter)
+        error("too many redirects")
     }
 }

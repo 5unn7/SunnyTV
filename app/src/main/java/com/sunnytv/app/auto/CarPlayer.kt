@@ -259,10 +259,12 @@ object CarPlayer {
             override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
         }
         mirrorView = tv
+        content = android.graphics.RectF(0f, 0f, 1f, 1f); candidate = null
         p.setContentView(rooted(p, tv))
         p.show()
         edgeToEdge(p)
         watchRotation()
+        startMeasuring()
     }
 
     /** Mirroring ended. */
@@ -292,6 +294,7 @@ object CarPlayer {
                 val ow = srcW; val oh = srcH
                 readSource()
                 if (ow == srcW && oh == srcH) return
+                content = android.graphics.RectF(0f, 0f, 1f, 1f); candidate = null
                 val tv = mirrorView ?: return
                 val s = mirrorSurface ?: return
                 tv.surfaceTexture?.setDefaultBufferSize(srcW, srcH)
@@ -319,11 +322,62 @@ object CarPlayer {
         val vw = tv.width.toFloat(); val vh = tv.height.toFloat()
         if (vw <= 0f || vh <= 0f || srcW <= 0 || srcH <= 0) return
         val cw = srcW.toFloat(); val ch = srcH.toFloat()
-        val crop = fill && srcW > srcH
-        val fit = minOf(vw / cw, vh / ch)
+        // The phone's own black bars (a 16:9 video on a taller phone screen) are not
+        // content: size the picture by what is inside them, so video reaches the car's edges.
+        val c = content
+        val ccw = cw * c.width(); val cch = ch * c.height()
+        val crop = fill && ccw > cch
+        val fit = minOf(vw / ccw, vh / cch)
         // Fill trims at most a sliver of the edges; beyond that, black bars are better than lost content.
-        val scale = if (crop) minOf(maxOf(vw / cw, vh / ch), fit * 1.12f) else fit
-        tv.setTransform(Matrix().apply { setScale(cw * scale / vw, ch * scale / vh, vw / 2f, vh / 2f) })
+        val scale = if (crop) minOf(maxOf(vw / ccw, vh / cch), fit * 1.12f) else fit
+        tv.setTransform(Matrix().apply {
+            setScale(cw * scale / vw, ch * scale / vh, vw / 2f, vh / 2f)
+            postTranslate((0.5f - c.centerX()) * cw * scale, (0.5f - c.centerY()) * ch * scale)
+        })
+    }
+
+    // --- Finding the picture inside the phone's black bars -----------------------
+
+    /** The part of the phone picture that is not black bars, as fractions of it. */
+    private var content = android.graphics.RectF(0f, 0f, 1f, 1f)
+    private var candidate: android.graphics.RectF? = null
+
+    private val measure = object : Runnable {
+        override fun run() {
+            val tv = mirrorView ?: return
+            if (tv.isAvailable && srcW > 0 && srcH > 0) detectContent(tv)
+            main.postDelayed(this, 1500)
+        }
+    }
+
+    private fun startMeasuring() { main.removeCallbacks(measure); main.postDelayed(measure, 800) }
+
+    private fun detectContent(tv: TextureView) {
+        val bw = 64
+        val bh = (bw * srcH / srcW).coerceIn(16, 160)
+        val bmp = runCatching { tv.getBitmap(bw, bh) }.getOrNull() ?: return
+        val px = IntArray(bw * bh)
+        bmp.getPixels(px, 0, bw, 0, 0, bw, bh)
+        bmp.recycle()
+        fun lit(p: Int) = ((p shr 16 and 255) * 3 + (p shr 8 and 255) * 6 + (p and 255)) / 10 > 22
+        val cols = IntArray(bw); val rows = IntArray(bh)
+        for (y in 0 until bh) for (x in 0 until bw) if (lit(px[y * bw + x])) { cols[x]++; rows[y]++ }
+        val minCol = maxOf(1, bh / 50); val minRow = maxOf(1, bw / 50)
+        val l = cols.indexOfFirst { it >= minCol }; val r = cols.indexOfLast { it >= minCol }
+        val t = rows.indexOfFirst { it >= minRow }; val b = rows.indexOfLast { it >= minRow }
+        if (l < 0 || t < 0) return // A dark scene says nothing about the bars: keep what we have.
+        val found = android.graphics.RectF(l.toFloat() / bw, t.toFloat() / bh, (r + 1f) / bw, (b + 1f) / bh)
+        if (found.width() * found.height() < 0.3f) return
+        fun near(a: android.graphics.RectF, o: android.graphics.RectF) =
+            kotlin.math.abs(a.left - o.left) < 0.03f && kotlin.math.abs(a.right - o.right) < 0.03f &&
+                kotlin.math.abs(a.top - o.top) < 0.03f && kotlin.math.abs(a.bottom - o.bottom) < 0.03f
+        if (near(found, content)) { candidate = null; return }
+        // Bigger content shows at once; smaller must hold for two looks, so a fade doesn't zoom in.
+        val grows = found.contains(content) || found.width() * found.height() > content.width() * content.height()
+        val prev = candidate
+        if (grows || (prev != null && near(prev, found))) {
+            content = found; candidate = null; layoutMirror()
+        } else candidate = found
     }
 
     /** A calm full-screen card, for example while a chat app is open on the phone. */
