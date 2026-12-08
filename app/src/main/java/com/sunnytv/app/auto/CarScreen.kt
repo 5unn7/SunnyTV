@@ -97,8 +97,14 @@ class CarScreen(carContext: CarContext) : Screen(carContext) {
     private val homeActions = object : CarHome.Actions {
         override fun mirror() = safe {
             if (ProjectionHolder.isCapturing) return@safe
-            CarHome.startWaiting()
-            openPhoneApp(carContext)
+            // One tap when the car link runs: no prompt on the phone. Otherwise approve there.
+            CarHome.startWaiting(onPhone = false)
+            CarApps.startMirror(carContext) { ok ->
+                if (ok) return@startMirror
+                if (PairingService.isPaired(carContext)) CarApps.prepare(carContext)
+                CarHome.startWaiting(onPhone = true)
+                openPhoneApp(carContext)
+            }
         }
         override fun apps() = safe { screenManager.push(AppsScreen(carContext)) }
         override fun open(entry: AppCatalog.Entry) = safe { CarApps.start(carContext, entry.component, entry.label) }

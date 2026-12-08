@@ -238,8 +238,10 @@ object CarMap {
             view.getMapAsync { map ->
                 if (!live) return@getMapAsync
                 google = map
-                map.mapColorScheme = if (dark) MapColorScheme.DARK else MapColorScheme.LIGHT
-                runCatching { map.setMapStyle(MapStyleOptions(style(dark))) }
+                // A JSON style only applies with the color scheme left on its default.
+                val styled = runCatching { map.setMapStyle(MapStyleOptions(style(dark))) }.getOrDefault(false)
+                if (!styled) map.mapColorScheme = if (dark) MapColorScheme.DARK else MapColorScheme.LIGHT
+                map.isIndoorEnabled = false
                 map.uiSettings.isMyLocationButtonEnabled = false
                 map.uiSettings.isIndoorLevelPickerEnabled = false
                 map.uiSettings.setAllGesturesEnabled(false)

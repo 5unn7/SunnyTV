@@ -49,6 +49,8 @@ object CarDisplayServer {
     const val RELEASE = 8
     const val QUIT = 9
     const val STATUS = 10
+    /** Starts phone mirroring without the share prompt (shell may allow screen capture). */
+    const val START_MIRROR = 11
 
     // DisplayManager flags, some of them hidden.
     private const val PUBLIC = 1
@@ -185,6 +187,20 @@ object CarDisplayServer {
             RELEASE -> {
                 onMain { display?.release(); display = null; lastComponent = null }
                 reply?.writeNoException()
+            }
+            START_MIRROR -> {
+                // Fixed commands only: let SunnyTV capture the screen, then open it to start.
+                val out = runCatching {
+                    val p = Runtime.getRuntime().exec(arrayOf("sh", "-c",
+                        "appops set com.sunnytv.app PROJECT_MEDIA allow && " +
+                            "am start -n com.sunnytv.app/.MainActivity --ez start_auto true --ez one_tap true"))
+                    val text = p.inputStream.bufferedReader().readText() + p.errorStream.bufferedReader().readText()
+                    p.waitFor(10, TimeUnit.SECONDS)
+                    text
+                }.getOrElse { it.toString() }
+                log("start mirror: ${out.trim()}")
+                val ok = !out.contains("Error") && !out.contains("Exception")
+                reply?.writeNoException(); reply?.writeInt(if (ok) 1 else 0)
             }
             QUIT -> {
                 onMain { display?.release(); display = null }

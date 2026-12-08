@@ -161,6 +161,21 @@ object CarApps {
 
     fun back() = work.execute { transact(CarDisplayServer.BACK) }
 
+    /**
+     * Starts mirroring with no prompt on the phone, through the car link. [done] gets false
+     * when the link isn't running; a helper from an older SunnyTV is told to quit so the
+     * next start uses this version.
+     */
+    fun startMirror(ctx: Context, done: (Boolean) -> Unit) {
+        app = ctx.applicationContext
+        if (!ready) { main.post { done(false) }; return }
+        work.execute {
+            val r = transactForReply(CarDisplayServer.START_MIRROR)
+            if (r == null) transact(CarDisplayServer.QUIT)
+            main.post { done(r == 1) }
+        }
+    }
+
     /** Called by [BridgeProvider] when the helper has started. */
     fun onHelper(b: IBinder) {
         helper = b

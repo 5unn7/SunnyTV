@@ -16,7 +16,6 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.TextView
 import com.sunnytv.app.R
 import com.sunnytv.app.install.PairingService
@@ -57,7 +56,10 @@ object CarHome {
         listeners.toList().forEach { it() }
     }
 
-    fun startWaiting() { waitingForPhone = true; changed() }
+    /** Whether the phone needs the driver (share prompt) or mirroring starts by itself. */
+    private var needsPhone = true
+
+    fun startWaiting(onPhone: Boolean) { waitingForPhone = true; needsPhone = onPhone; changed() }
 
     fun stopWaiting() { waitingForPhone = false; changed() }
 
@@ -109,10 +111,7 @@ object CarHome {
             orientation = VERTICAL
             gravity = Gravity.CENTER
             setBackgroundColor(Color.rgb(10, 10, 11))
-            addView(ProgressBar(ctx).apply {
-                isIndeterminate = true
-                indeterminateTintList = ColorStateList.valueOf(Color.rgb(255, 138, 61))
-            }, LayoutParams((48 * u).toInt(), (48 * u).toInt()))
+            addView(Spinner(ctx, Color.rgb(255, 138, 61)), LayoutParams((48 * u).toInt(), (48 * u).toInt()))
             addView(TextView(ctx).apply {
                 text = if (label != null) "Opening $label" else "Opening"
                 setTextColor(Color.rgb(244, 244, 242))
@@ -303,17 +302,15 @@ object CarHome {
             setPadding(px(9f), px(7f), px(9f), px(5f))
             minimumWidth = px(78f)
             addView(FrameLayout(context).apply {
-                addView(ProgressBar(context).apply {
-                    isIndeterminate = true
-                    indeterminateTintList = ColorStateList.valueOf(sun)
-                }, LayoutParams(-1, -1))
+                addView(Spinner(context, sun), LayoutParams(-1, -1))
                 addView(ImageView(context).apply {
                     setImageResource(R.drawable.ic_ms_smartphone)
                     imageTintList = ColorStateList.valueOf(ink)
                 }, LayoutParams(px(8f), px(8f), Gravity.CENTER))
             }, LinearLayout.LayoutParams(px(18f), px(18f)))
-            addView(text("Approve on your phone", 5f, ink, medium = true).apply { setPadding(0, px(5f), 0, 0) })
-            addView(text("Choose what to share, then tap Start", 3.2f, muted).apply { setPadding(0, px(2f), 0, 0) })
+            addView(text(if (needsPhone) "Approve on your phone" else "Starting mirror", 5f, ink, medium = true)
+                .apply { setPadding(0, px(5f), 0, 0) })
+            if (needsPhone) addView(text("Choose what to share, then tap Start", 3.2f, muted).apply { setPadding(0, px(2f), 0, 0) })
             addView(clickable(text("Cancel", 3.4f, ink, medium = true).apply {
                 gravity = Gravity.CENTER
                 background = surface(Color.TRANSPARENT, 3f)
@@ -321,6 +318,32 @@ object CarHome {
                 setPadding(px(7f), 0, px(7f), 0)
             }) { stopWaiting() }.also { it.elevation = 0f },
                 LinearLayout.LayoutParams(-2, px(12f)).apply { topMargin = px(4f) })
+        }
+    }
+
+    /** A ring that spins at any size (the platform spinner stays small on the car display). */
+    @SuppressLint("ViewConstructor")
+    private class Spinner(ctx: Context, color: Int) : View(ctx) {
+        private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = color; style = android.graphics.Paint.Style.STROKE
+            strokeCap = android.graphics.Paint.Cap.ROUND
+        }
+        private val arc = android.graphics.RectF()
+        private val spin = android.animation.ValueAnimator.ofFloat(0f, 360f).apply {
+            duration = 1100; repeatCount = android.animation.ValueAnimator.INFINITE
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener { invalidate() }
+        }
+
+        override fun onAttachedToWindow() { super.onAttachedToWindow(); spin.start() }
+        override fun onDetachedFromWindow() { spin.cancel(); super.onDetachedFromWindow() }
+
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            val size = minOf(width, height).toFloat()
+            paint.strokeWidth = size * 0.06f
+            val inset = paint.strokeWidth
+            arc.set((width - size) / 2 + inset, (height - size) / 2 + inset, (width + size) / 2 - inset, (height + size) / 2 - inset)
+            canvas.drawArc(arc, spin.animatedValue as Float, 100f, false, paint)
         }
     }
 }

@@ -134,14 +134,20 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) { res ->
         if (res.resultCode == Activity.RESULT_OK && res.data != null) {
-            val whole = wholeScreen || !canShareOneApp
+            val whole = wholeScreen || !canShareOneApp || oneTap
             AutoMirrorService.start(this, res.resultCode, res.data!!, whole, whole && muting)
             casting = true
+            // Started from the car with one tap: get out of the way on the phone.
+            if (oneTap) { oneTap = false; moveTaskToBack(true) }
         } else {
+            oneTap = false
             // The car is showing "Approve on your phone": tell it the answer was no.
             CarHome.shareDeclined()
         }
     }
+
+    /** Mirroring started by one tap on the car: the shell allowed capture, so no prompt shows. */
+    private var oneTap = false
 
     /** Requests from the car screen that need the phone: location for the map, or setup. */
     private fun handleCarAsk(i: Intent?) {
@@ -149,6 +155,7 @@ class MainActivity : ComponentActivity() {
             requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 3)
         }
         if (i?.getBooleanExtra(EXTRA_OPEN_SETUP, false) == true) { page = "settings"; showSetup = true }
+        oneTap = i?.getBooleanExtra(EXTRA_ONE_TAP, false) == true
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
@@ -351,7 +358,7 @@ class MainActivity : ComponentActivity() {
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
-        val whole = wholeScreen || !canShareOneApp
+        val whole = wholeScreen || !canShareOneApp || oneTap
         val mpm = getSystemService(MediaProjectionManager::class.java)
         val i = if (Build.VERSION.SDK_INT >= 34) mpm.createScreenCaptureIntent(
             if (whole) MediaProjectionConfig.createConfigForDefaultDisplay()
@@ -1268,5 +1275,6 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_START_AUTO = "start_auto"
         const val EXTRA_ASK_LOCATION = "ask_location"
         const val EXTRA_OPEN_SETUP = "open_setup"
+        const val EXTRA_ONE_TAP = "one_tap"
     }
 }
