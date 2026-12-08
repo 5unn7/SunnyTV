@@ -42,6 +42,8 @@ jobs:
           gradle-version: "8.11.1"
       - name: Build unsigned release APK into a draft
         if: hashFiles(format('dist/sunnytv-{0}.apk', env.VERSION)) == ''
+        env:
+          MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
         run: |
           gradle assembleRelease --stacktrace
           cp app/build/outputs/apk/release/app-release-unsigned.apk "sunnytv-$VERSION-unsigned.apk"

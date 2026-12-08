@@ -83,25 +83,36 @@ object CarHome {
     private val clearBanner = Runnable { banner = null; shown?.render() }
 
     /** The base layer: the map, edge to edge. */
-    fun mapView(ctx: Context, dark: Boolean): CarMap.MapView {
+    fun mapView(ctx: Context, dark: Boolean): View {
         CarMap.init(ctx)
-        return CarMap.MapView(ctx, dark)
+        return if (CarMap.usesGoogle(ctx)) CarMap.GoogleLayer(ctx, dark) else CarMap.MapView(ctx, dark)
     }
 
     /** Everything on top of the map, placed in the area Android Auto keeps free. */
     fun overlayView(ctx: Context, dark: Boolean): View = Overlay(ctx, dark).also { shown = it }
 
     /** A view shown while an app opens on the car, until its first frame arrives. */
-    fun openingView(ctx: Context, label: String?): View {
-        val u = ctx.resources.displayMetrics.density
-        return LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
+    fun openingView(ctx: Context, label: String?): View = Opening(ctx, label)
+
+    /** "Opening YouTube", with a second line while the car link is still connecting. */
+    @SuppressLint("ViewConstructor")
+    private class Opening(ctx: Context, label: String?) : LinearLayout(ctx) {
+        private val u = ctx.resources.displayMetrics.density
+        private val status = TextView(ctx).apply {
+            setTextColor(Color.rgb(140, 140, 147))
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, 17 * u)
+            setPadding(0, (8 * u).toInt(), 0, 0)
+        }
+        private val update: () -> Unit = { post { render() } }
+
+        init {
+            orientation = VERTICAL
             gravity = Gravity.CENTER
             setBackgroundColor(Color.rgb(10, 10, 11))
             addView(ProgressBar(ctx).apply {
                 isIndeterminate = true
                 indeterminateTintList = ColorStateList.valueOf(Color.rgb(255, 138, 61))
-            }, LinearLayout.LayoutParams((48 * u).toInt(), (48 * u).toInt()))
+            }, LayoutParams((48 * u).toInt(), (48 * u).toInt()))
             addView(TextView(ctx).apply {
                 text = if (label != null) "Opening $label" else "Opening"
                 setTextColor(Color.rgb(244, 244, 242))
@@ -109,7 +120,17 @@ object CarHome {
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setPadding(0, (20 * u).toInt(), 0, 0)
             })
+            addView(status)
+            render()
         }
+
+        private fun render() {
+            status.text = if (CarApps.ready) "" else "Connecting to your phone"
+            status.visibility = if (CarApps.ready) GONE else VISIBLE
+        }
+
+        override fun onAttachedToWindow() { super.onAttachedToWindow(); CarApps.listeners.add(update) }
+        override fun onDetachedFromWindow() { CarApps.listeners.remove(update); super.onDetachedFromWindow() }
     }
 
     @SuppressLint("ViewConstructor")
@@ -146,8 +167,15 @@ object CarHome {
             }
             val m = (4 * u).toInt()
             topLeft()?.let { addView(it, LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply { setMargins(m, m, m, m) }) }
-            addView(dock(), LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(m, m, m, m) })
-            addView(text(CarMap.ATTRIBUTION, 1.7f, muted).apply { alpha = 0.7f },
+            val dock = dock()
+            addView(dock, LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(m, m, m, m) })
+            if (CarMap.usesGoogle(context)) {
+                // Google's logo and the map's center sit in the free area, above the actions.
+                post {
+                    val root = parent as? View ?: return@post
+                    CarMap.setInsets(left, top, root.width - right, root.height - (top + dock.top))
+                }
+            } else addView(text(CarMap.ATTRIBUTION, 1.7f, muted).apply { alpha = 0.7f },
                 LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, m, (u * 1.2f).toInt()) })
         }
 

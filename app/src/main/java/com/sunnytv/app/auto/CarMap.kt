@@ -19,6 +19,17 @@ import android.os.Handler
 import android.os.Looper
 import android.util.LruCache
 import android.view.View
+import android.widget.FrameLayout
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
+import com.google.android.gms.maps.CameraUpdateFactory
+import com.google.android.gms.maps.GoogleMap
+import com.google.android.gms.maps.GoogleMapOptions
+import com.google.android.gms.maps.MapView
+import com.google.android.gms.maps.model.CameraPosition
+import com.google.android.gms.maps.model.LatLng
+import com.google.android.gms.maps.model.MapColorScheme
+import com.sunnytv.app.BuildConfig
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -113,16 +124,85 @@ object CarMap {
             lat = l.latitude; lon = l.longitude; hasCamera = true
             app?.getSharedPreferences("car_map", Context.MODE_PRIVATE)?.edit()
                 ?.putFloat("lat", lat.toFloat())?.putFloat("lon", lon.toFloat())?.apply()
+            google?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(lat, lon), zoom.toFloat()))
         }
         redraw()
     }
 
     /** Called when the car home appears or the phone grants location. */
-    fun refreshLocation() { if (views.isNotEmpty()) startLocation() }
+    fun refreshLocation() {
+        if (views.isNotEmpty()) startLocation()
+        app?.let { ctx -> google?.let { showMyLocation(ctx, it) } }
+    }
+
+    // --- Google Maps -------------------------------------------------------------
+
+    private var google: GoogleMap? = null
+
+    /** Google Maps is used when this build has a Maps key and the phone has Play services. */
+    fun usesGoogle(ctx: Context): Boolean = BuildConfig.GOOGLE_MAPS && runCatching {
+        GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(ctx) == ConnectionResult.SUCCESS
+    }.getOrDefault(false)
+
+    /** Keeps the Google logo clear of the actions: the map's free area, in map pixels. */
+    fun setInsets(left: Int, top: Int, right: Int, bottom: Int) { google?.setPadding(left, top, right, bottom) }
+
+    @SuppressLint("MissingPermission")
+    private fun showMyLocation(ctx: Context, map: GoogleMap) {
+        if (hasLocationAccess(ctx)) runCatching { map.isMyLocationEnabled = true }
+    }
+
+    /** Google's map on the car screen. Gestures come from Android Auto, not touch. */
+    @SuppressLint("ViewConstructor")
+    class GoogleLayer(context: Context, private val dark: Boolean) : FrameLayout(context) {
+        private val view = MapView(context, GoogleMapOptions()
+            .compassEnabled(false).mapToolbarEnabled(false).zoomControlsEnabled(false)
+            .rotateGesturesEnabled(false).tiltGesturesEnabled(false)
+            .camera(CameraPosition.fromLatLngZoom(LatLng(lat, lon), zoom.toFloat())))
+        private var live = false
+
+        init { addView(view, LayoutParams(-1, -1)) }
+
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            views.add(this)
+            live = true
+            view.onCreate(null); view.onStart(); view.onResume()
+            view.getMapAsync { map ->
+                if (!live) return@getMapAsync
+                google = map
+                map.mapColorScheme = if (dark) MapColorScheme.DARK else MapColorScheme.LIGHT
+                map.uiSettings.isMyLocationButtonEnabled = false
+                map.uiSettings.isIndoorLevelPickerEnabled = false
+                map.uiSettings.setAllGesturesEnabled(false)
+                map.isBuildingsEnabled = true
+                map.setOnCameraIdleListener {
+                    val c = map.cameraPosition
+                    lat = c.target.latitude; lon = c.target.longitude; zoom = c.zoom.toDouble()
+                }
+                showMyLocation(context, map)
+                CarHome.changed() // Re-applies the insets now that the map exists.
+            }
+            startLocation()
+        }
+
+        override fun onDetachedFromWindow() {
+            live = false
+            google = null
+            views.remove(this)
+            if (views.isEmpty()) stopLocation()
+            runCatching { view.onPause(); view.onStop(); view.onDestroy() }
+            super.onDetachedFromWindow()
+        }
+    }
 
     // --- Camera ------------------------------------------------------------------
 
-    fun pan(dx: Float, dy: Float, tilePx: Float) {
+    /** Px per tile of the tile map on the car screen, for panning by screen distance. */
+    private var tilePx = 256f
+
+    fun pan(dx: Float, dy: Float) {
+        google?.let { follow = false; it.moveCamera(CameraUpdateFactory.scrollBy(dx, dy)); return }
         if (!hasCamera) return
         val n = 2.0.pow(zoom) * tilePx
         val x = lonToX(lon) * n + dx
@@ -135,6 +215,7 @@ object CarMap {
 
     fun scale(factor: Float) {
         if (factor <= 0f) return
+        google?.let { it.moveCamera(CameraUpdateFactory.zoomBy(log2(factor))); return }
         zoom = (zoom + log2(factor.toDouble())).coerceIn(MIN_ZOOM, MAX_ZOOM)
         redraw()
     }
@@ -145,6 +226,7 @@ object CarMap {
         follow = true
         fix?.let { lat = it.latitude; lon = it.longitude; hasCamera = true }
         if (zoom < 13.0) zoom = 15.5
+        google?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(lat, lon), zoom.toFloat()))
         redraw()
     }
 
@@ -218,12 +300,10 @@ object CarMap {
         private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(61, 139, 255) }
         private val arrow = Path()
 
-        /** Px per tile, for panning by screen distance. */
-        val tileSize: Float get() = tilePx
-
         override fun onAttachedToWindow() {
             super.onAttachedToWindow()
             views.add(this)
+            CarMap.tilePx = tilePx
             startLocation()
         }
 

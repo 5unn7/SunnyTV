@@ -19,6 +19,8 @@ jobs:
           gradle-version: "8.11.1"
       # ubuntu-latest ships the Android SDK with ANDROID_HOME set and licenses accepted
       - name: Build debug APK
+        env:
+          MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
         run: gradle assembleDebug --stacktrace
       - name: Lint
         run: gradle lintDebug
@@ -28,6 +30,8 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
       # Unsigned release build, to sign and test before it goes to the release branch
       - name: Build unsigned release APK
+        env:
+          MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
         run: gradle assembleRelease --stacktrace
       - uses: actions/upload-artifact@v4
         with:

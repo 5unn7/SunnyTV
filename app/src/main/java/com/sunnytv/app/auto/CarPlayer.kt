@@ -103,7 +103,7 @@ object CarPlayer {
 
     private var homeWanted = false
     private var homeDark = true
-    private var map: CarMap.MapView? = null
+    private var map: View? = null
 
     /** The map home is on the car screen right now. */
     val isHome: Boolean get() = map != null
@@ -206,6 +206,7 @@ object CarPlayer {
             }
             override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
                 if (opening.parent != null) (opening.parent as ViewGroup).removeView(opening)
+                CarApps.onFirstFrame()
             }
         }
         appView = tv
@@ -417,8 +418,7 @@ object CarPlayer {
 
     /** Drags pan the map on the home, or scroll a web page. */
     fun scroll(dx: Float, dy: Float) = onMain {
-        val m = map
-        if (m != null) CarMap.pan(dx, dy, m.tileSize) else web?.scrollBy(dx.toInt(), dy.toInt())
+        if (map != null) CarMap.pan(dx, dy) else web?.scrollBy(dx.toInt(), dy.toInt())
     }
 
     /** Pinch zooms the map on the home. */

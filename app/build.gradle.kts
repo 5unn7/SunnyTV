@@ -16,8 +16,13 @@ android {
         applicationId = "com.sunnytv.app"
         minSdk = 29          // Android 10: needed for audio playback capture
         targetSdk = 35
-        versionCode = 16
-        versionName = "0.6.0"
+        versionCode = 17
+        versionName = "0.6.1"
+        // Google Maps on the car home. CI passes the MAPS_API_KEY secret; without it the
+        // car home falls back to the CARTO map. The key is restricted to this app's signature.
+        val mapsKey = System.getenv("MAPS_API_KEY") ?: (project.findProperty("MAPS_API_KEY") as String?) ?: ""
+        manifestPlaceholders["mapsApiKey"] = mapsKey
+        buildConfigField("boolean", "GOOGLE_MAPS", if (mapsKey.isNotBlank()) "true" else "false")
     }
 
     buildTypes {
@@ -47,6 +52,7 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("androidx.car.app:app:1.4.0")
+    implementation("com.google.android.gms:play-services-maps:19.2.0")
     implementation("androidx.media3:media3-exoplayer:1.5.0")
     implementation("androidx.media3:media3-exoplayer-hls:1.5.0")
     implementation("androidx.media3:media3-exoplayer-dash:1.5.0")

@@ -67,10 +67,34 @@ object CarApps {
         }
     }
 
+    /** The app has drawn on the car screen at least once since [start]. */
+    @Volatile var shown = false
+        private set
+
+    /** Nothing on the car screen 30 s after a start: say why instead of loading forever. */
+    private val watchdog = Runnable {
+        if (!active || shown) return@Runnable
+        val why = if (!ready) "Couldn't reach Wireless debugging. Open SunnyTV on your phone to fix it"
+            else "${label ?: "The app"} didn't start on the car screen"
+        work.execute { note("watchdog: ${if (ready) status() else "helper not ready"}") }
+        fail(why)
+    }
+
+    /** [CarPlayer] saw the app's first frame. */
+    fun onFirstFrame() {
+        if (shown) return
+        shown = true
+        main.removeCallbacks(watchdog)
+        note("first frame")
+    }
+
     /** Opens [component] ("package/activity") on the car. */
     fun start(ctx: Context, component: String, label: String) {
         app = ctx.applicationContext
         failed = null
+        shown = false
+        main.removeCallbacks(watchdog)
+        main.postDelayed(watchdog, 30_000)
         this.component = component
         this.label = label
         if (!active) {
@@ -89,6 +113,7 @@ object CarApps {
     }
 
     fun stop() {
+        main.removeCallbacks(watchdog)
         if (!active) return
         active = false
         label = null
@@ -162,7 +187,9 @@ object CarApps {
         val cmd = "S=\$(command -v setsid); CLASSPATH='$apk' nohup \$S app_process /system/bin $main " +
             ">>${CarDisplayServer.LOG} 2>&1 </dev/null & echo started"
         // A helper from earlier may still be running and check in by itself within 15 s.
-        val out = Adb.shell(ctx, cmd)
+        // Bounded: a stale Wireless debugging link can otherwise block here for good.
+        val call = Executors.newSingleThreadExecutor().let { ex -> ex.submit<String?> { Adb.shell(ctx, cmd) }.also { ex.shutdown() } }
+        val out = runCatching { call.get(20, TimeUnit.SECONDS) }.getOrElse { call.cancel(true); null }
         ready.await(if (out != null) 10 else 16, TimeUnit.SECONDS)
         if (helper?.isBinderAlive == true) { note("helper ready"); return true }
         val log = if (out != null) Adb.shell(ctx, "tail -n 40 ${CarDisplayServer.LOG}") else null
