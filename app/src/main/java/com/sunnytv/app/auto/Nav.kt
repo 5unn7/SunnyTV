@@ -57,12 +57,13 @@ object Nav {
 
     // --- Search --------------------------------------------------------------------
 
-    /** Places near the car for [query]. Blocking; call off the main thread. */
-    fun search(query: String, near: Location?): Result<List<Place>> = runCatching {
-        val body = JSONObject().put("textQuery", query).put("pageSize", 8)
+    /** Places near the car for [query]. [nearby] ranks the closest first (fuel, parking, food). Blocking. */
+    fun search(query: String, near: Location?, nearby: Boolean = false): Result<List<Place>> = runCatching {
+        val body = JSONObject().put("textQuery", query).put("pageSize", if (nearby) 10 else 8)
         if (near != null) body.put("locationBias", JSONObject().put("circle", JSONObject()
             .put("center", JSONObject().put("latitude", near.latitude).put("longitude", near.longitude))
-            .put("radius", 30000.0)))
+            .put("radius", if (nearby) 5000.0 else 30000.0)))
+        if (nearby && near != null) body.put("rankPreference", "DISTANCE")
         val json = post("https://places.googleapis.com/v1/places:searchText",
             "places.id,places.displayName,places.formattedAddress,places.location", body)
         val arr = json.optJSONArray("places") ?: JSONArray()
@@ -72,6 +73,54 @@ object Nav {
             Place(p.getString("id"), p.optJSONObject("displayName")?.optString("text") ?: "Place",
                 p.optString("formattedAddress"), loc.getDouble("latitude"), loc.getDouble("longitude"))
         }
+    }
+
+    // --- Saved places: Home, Work, Favorites -----------------------------------------
+
+    private fun prefs() = app?.getSharedPreferences("car_places", Context.MODE_PRIVATE)
+
+    private fun Place.json() = JSONObject().put("id", id).put("name", name).put("address", address).put("lat", lat).put("lng", lng)
+    private fun JSONObject.place() = Place(getString("id"), optString("name"), optString("address"), getDouble("lat"), getDouble("lng"))
+
+    fun saved(kind: String): Place? = prefs()?.getString(kind, null)?.let { runCatching { JSONObject(it).place() }.getOrNull() }
+
+    fun save(kind: String, place: Place) {
+        prefs()?.edit()?.putString(kind, place.json().toString())?.apply()
+        etas.remove(kind)
+        CarHome.changed()
+    }
+
+    val favorites: List<Place> get() = prefs()?.getString("favorites", null)?.let { s ->
+        runCatching { JSONArray(s).let { a -> (0 until a.length()).map { a.getJSONObject(it).place() } } }.getOrNull()
+    } ?: emptyList()
+
+    fun isFavorite(p: Place) = favorites.any { it.id == p.id }
+
+    fun toggleFavorite(p: Place) {
+        val list = favorites.toMutableList()
+        if (!list.removeAll { it.id == p.id }) list.add(0, p)
+        prefs()?.edit()?.putString("favorites", JSONArray(list.map { it.json() }).toString())?.apply()
+        CarHome.redraw()
+    }
+
+    /** Drive time to Home and Work for their chips, refreshed every 10 minutes at most. */
+    private val etas = mutableMapOf<String, Pair<Long, Int>>()
+    private val etaLoading = mutableSetOf<String>()
+
+    fun eta(kind: String): Int? {
+        val place = saved(kind) ?: return null
+        val cached = etas[kind]
+        val from = CarMap.fix
+        val stale = cached == null || System.currentTimeMillis() - cached.first > 10 * 60_000
+        if (stale && from != null && etaLoading.add(kind)) net.execute {
+            val r = runCatching { computeRoute(from, place, steps = false) }
+            main.post {
+                etaLoading.remove(kind)
+                r.onSuccess { etas[kind] = System.currentTimeMillis() to it.seconds; CarHome.redraw() }
+                    .onFailure { etas[kind] = System.currentTimeMillis() to (cached?.second ?: -1) }
+            }
+        }
+        return cached?.second?.takeIf { it >= 0 }
     }
 
     // --- Routes --------------------------------------------------------------------
@@ -91,9 +140,10 @@ object Nav {
     }
 
     fun go() {
-        if (route == null) return
+        val r = route ?: return
         mode = Mode.Driving
         stepIndex = 0; offRoute = 0
+        remainingMeters = r.meters; remainingSeconds = r.seconds; toManeuver = r.steps.firstOrNull()?.meters ?: 0
         CarMap.fix?.let { update(it) }
         changed()
     }
@@ -109,7 +159,7 @@ object Nav {
         changed()
     }
 
-    private fun computeRoute(from: Location, place: Place): Route {
+    private fun computeRoute(from: Location, place: Place, steps: Boolean = true): Route {
         val body = JSONObject()
             .put("origin", JSONObject().put("location", JSONObject().put("latLng",
                 JSONObject().put("latitude", from.latitude).put("longitude", from.longitude))
@@ -119,23 +169,24 @@ object Nav {
             .put("routingPreference", "TRAFFIC_AWARE")
             .put("polylineQuality", "HIGH_QUALITY")
         val json = post("https://routes.googleapis.com/directions/v2:computeRoutes",
-            "routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline," +
+            if (!steps) "routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline"
+            else "routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline," +
                 "routes.legs.steps.distanceMeters,routes.legs.steps.polyline.encodedPolyline," +
                 "routes.legs.steps.navigationInstruction", body)
         val r = json.optJSONArray("routes")?.optJSONObject(0) ?: error("No route to ${place.name}")
-        val steps = mutableListOf<Step>()
+        val list = mutableListOf<Step>()
         val legs = r.optJSONArray("legs") ?: JSONArray()
         for (i in 0 until legs.length()) {
             val ss = legs.getJSONObject(i).optJSONArray("steps") ?: continue
             for (j in 0 until ss.length()) {
                 val s = ss.getJSONObject(j)
                 val ni = s.optJSONObject("navigationInstruction")
-                steps += Step(ni?.optString("instructions") ?: "", ni?.optString("maneuver") ?: "",
+                list += Step(ni?.optString("instructions") ?: "", ni?.optString("maneuver") ?: "",
                     s.optInt("distanceMeters"), decode(s.getJSONObject("polyline").getString("encodedPolyline")))
             }
         }
         return Route(place, r.optInt("distanceMeters"), r.optString("duration", "0s").removeSuffix("s").toDoubleOrNull()?.toInt() ?: 0,
-            decode(r.getJSONObject("polyline").getString("encodedPolyline")), steps)
+            decode(r.getJSONObject("polyline").getString("encodedPolyline")), list)
     }
 
     // --- Guidance ------------------------------------------------------------------
@@ -170,6 +221,9 @@ object Nav {
         remainingSeconds = if (r.meters > 0) (r.seconds.toLong() * remainingMeters / r.meters).toInt() else 0
         progressed()
     }
+
+    /** How far along the route the car is, 0 to 1. */
+    val progress: Float get() = route?.meters?.takeIf { it > 0 }?.let { (1f - remainingMeters.toFloat() / it).coerceIn(0f, 1f) } ?: 0f
 
     /** The instruction drivers act on: the turn at the end of the current step. */
     val nextStep: Step? get() = route?.steps?.getOrNull(stepIndex + 1) ?: route?.steps?.lastOrNull()

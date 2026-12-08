@@ -33,6 +33,9 @@ object CarHome {
         fun open(entry: AppCatalog.Entry)
         fun askLocation()
         fun search()
+        fun saved(kind: String)
+        fun favorites()
+        fun nearby(query: String)
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -48,6 +51,10 @@ object CarHome {
         set(value) { field = value; changed() }
 
     private var shown: Overlay? = null
+
+    /** The part of the car surface Android Auto's own buttons leave free, in surface pixels. */
+    private var visible: android.graphics.Rect? = null
+    fun setVisible(r: android.graphics.Rect?) { if (r != visible) { visible = r; redraw() } }
 
     /** The car screen's buttons follow the home's state too. */
     val listeners = mutableSetOf<() -> Unit>()
@@ -138,17 +145,19 @@ object CarHome {
 
     @SuppressLint("ViewConstructor")
     private class Overlay(context: Context, private val dark: Boolean) : FrameLayout(context) {
-        private val ink = if (dark) Color.rgb(244, 244, 242) else Color.rgb(20, 20, 22)
-        private val muted = if (dark) Color.rgb(160, 160, 166) else Color.rgb(92, 92, 98)
-        private val glass = if (dark) Color.argb(235, 24, 24, 27) else Color.argb(240, 255, 255, 255)
-        private val line = if (dark) Color.argb(40, 255, 255, 255) else Color.argb(28, 0, 0, 0)
+        private val ink = if (dark) Color.rgb(236, 240, 247) else Color.rgb(20, 20, 22)
+        private val muted = if (dark) Color.rgb(140, 152, 176) else Color.rgb(92, 92, 98)
+        private val glass = if (dark) Color.argb(232, 15, 21, 34) else Color.argb(240, 255, 255, 255)
+        private val line = if (dark) Color.argb(34, 160, 200, 255) else Color.argb(28, 0, 0, 0)
         private val sun = Color.rgb(255, 138, 61)
-        private val onSun = Color.rgb(20, 12, 6)
-        /** The route's blue, for Go: the same color as the line it starts. */
-        private val go = Color.rgb(62, 139, 255)
+        /** The route's cyan: Go, progress and active controls. */
+        private val cyan = if (dark) Color.rgb(63, 224, 255) else Color.rgb(0, 150, 199)
+        private val onCyan = Color.rgb(4, 20, 28)
 
         /** One layout unit: 1% of the shorter side, so every car screen gets the same proportions. */
         private var u = 1f
+        /** Room on the right that Android Auto's own buttons use. */
+        private var reserveRight = 0
 
         override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
             super.onSizeChanged(w, h, ow, oh)
@@ -157,6 +166,7 @@ object CarHome {
 
         override fun onDetachedFromWindow() {
             if (shown === this) shown = null
+            CarMap.onBearing = null
             super.onDetachedFromWindow()
         }
 
@@ -164,43 +174,34 @@ object CarHome {
             if (width <= 0 || height <= 0) return
             u = minOf(height.toFloat(), width * 0.6f) / 100f
             removeAllViews()
-            val waiting = waitingForPhone
-            if (waiting) {
+            CarMap.onBearing = null
+            if (waitingForPhone) {
                 addView(View(context).apply { setBackgroundColor(Color.argb(170, 0, 0, 0)) }, LayoutParams(-1, -1))
                 addView(waitingCard(), LayoutParams(-2, -2, Gravity.CENTER))
                 return
             }
-            val m = (3.5f * u).toInt()
+            val m = (3.2f * u).toInt()
+            reserveRight = visible?.let { v -> (CarPlayer.contentLeft + width - v.right).coerceIn(0, width / 3) } ?: 0
             val google = CarMap.usesGoogle(context)
+
+            // Top left: search, then any note.
             val column = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-            val bottom: View
-            when (Nav.mode) {
-                Nav.Mode.Driving -> {
-                    maneuverCard()?.let { column.addView(it) }
-                    bottom = tripCard()
-                    addView(bottom, LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply { setMargins(m, m, m, m) })
-                }
-                Nav.Mode.Preview -> {
-                    bottom = previewCard()
-                    addView(bottom, LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply { setMargins(m, m, m, m) })
-                }
-                Nav.Mode.Idle -> {
-                    if (google) column.addView(searchPill())
-                    bottom = dock()
-                    addView(bottom, LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(m, m, m, m) })
-                }
-            }
-            // Two views, like a car's own: the minimal 3D map, or Street View where you are.
-            if (google) column.addView(clickable(LinearLayout(context).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                background = surface(glass, 5.5f)
-                setPadding(px(3.5f), 0, px(5f), 0)
-                minimumHeight = px(11f)
-                addView(icon(if (CarMap.streetView) R.drawable.ic_ms_map else R.drawable.ic_ms_streetview, ink, 5f))
-                addView(text(if (CarMap.streetView) "Map" else "Street view", 3.4f, ink, medium = true).apply { setPadding(px(2.2f), 0, 0, 0) })
-            }) { CarMap.toggleStreetView() }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = if (column.childCount > 0) px(2f) else 0 })
+            if (google && Nav.mode == Nav.Mode.Idle) column.addView(searchBar(),
+                LinearLayout.LayoutParams(minOf((width * 0.5f).toInt(), px(92f)), px(10.5f)))
             topLeft()?.let { column.addView(it, LinearLayout.LayoutParams(-2, -2).apply { topMargin = if (column.childCount > 0) px(2f) else 0 }) }
             if (column.childCount > 0) addView(column, LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply { setMargins(m, m, m, m) })
+
+            // Right: the map controls.
+            addView(controls(google), LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL).apply { rightMargin = reserveRight + m })
+
+            // Bottom left: what to do next.
+            val bottom: View = when (Nav.mode) {
+                Nav.Mode.Driving -> navCard()
+                Nav.Mode.Preview -> previewCard()
+                Nav.Mode.Idle -> chips(google)
+            }
+            addView(bottom, LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply { setMargins(m, m, m, m) })
+
             if (google) {
                 // Google's logo and the map's center sit in the free area. Driving, the car
                 // sits low on the screen so more of the road ahead shows.
@@ -209,13 +210,133 @@ object CarHome {
                     val driving = Nav.mode == Nav.Mode.Driving
                     val topInset = top + if (driving) (height * 0.42f).toInt() else 0
                     val bottomInset = if (Nav.mode == Nav.Mode.Idle) root.height - (top + bottom.top) else m
-                    CarMap.setInsets(left, topInset, root.width - right, bottomInset)
+                    CarMap.setInsets(left, topInset, root.width - right + reserveRight, bottomInset)
                 }
             } else addView(text(CarMap.ATTRIBUTION, 1.7f, muted).apply { alpha = 0.7f },
-                LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, m, (u * 1.2f).toInt()) })
+                LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { setMargins(0, m, reserveRight + m, 0) })
         }
 
-        // --- Navigation cards ------------------------------------------------------
+        // --- Top -----------------------------------------------------------------
+
+        private fun searchBar(): View = clickable(LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = surface(glass, 5.25f)
+            setPadding(px(3.5f), 0, px(4f), 0)
+            addView(icon(R.drawable.ic_ms_search, muted, 4.8f))
+            addView(text(Nav.busy ?: "Search or Navigate", 3.3f, if (Nav.busy != null) ink else muted).apply { setPadding(px(2.4f), 0, 0, 0) })
+        }) { actions?.search() }
+
+        /** A banner when something needs saying, or the location prompt. */
+        private fun topLeft(): View? {
+            banner?.let { msg ->
+                return LinearLayout(context).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = surface(glass, 3.5f)
+                    elevation = u * 1.2f
+                    setPadding(px(4f), px(2.6f), px(4.5f), px(2.6f))
+                    addView(text(msg, 3.1f, ink, medium = true))
+                }
+            }
+            if (CarMap.hasPreciseLocation(context)) return null
+            val approximate = CarMap.hasLocationAccess(context)
+            return clickable(LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                background = surface(glass, 3.5f)
+                setPadding(px(3.2f), px(2.4f), px(4.5f), px(2.4f))
+                addView(icon(R.drawable.ic_ms_my_location, if (locationAsked) muted else sun, 4.6f))
+                addView(text(when {
+                    locationAsked -> "Allow precise location on your phone"
+                    approximate -> "Use precise location"
+                    else -> "Show my location"
+                }, 3.1f, ink, medium = true).apply { setPadding(px(2.2f), 0, 0, 0) })
+            }) { actions?.askLocation() }
+        }
+
+        // --- Right: map controls ---------------------------------------------------
+
+        private fun controls(google: Boolean): View {
+            val stack = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
+            val size = px(10f)
+            fun add(v: View, gapBefore: Float) = stack.addView(v, LinearLayout.LayoutParams(size, size).apply {
+                if (stack.childCount > 0) topMargin = px(gapBefore)
+            })
+            if (google) {
+                if (CarMap.follow) {
+                    val c = Compass(context, ink, cyan).apply { rotation = -CarMap.bearing; northUp = CarMap.northUp }
+                    CarMap.onBearing = { b -> c.rotation = -b }
+                    add(clickable(FrameLayout(context).apply {
+                        background = surface(glass, 5f)
+                        addView(c, LayoutParams(-1, -1))
+                        contentDescription = "Compass"
+                    }) { CarMap.compass() }, 0f)
+                } else add(square(R.drawable.ic_ms_my_location, ink) { CarMap.recenter() }, 0f)
+                if (Nav.mode != Nav.Mode.Driving) add(square(R.drawable.ic_ms_layers, if (CarMap.streetView) cyan else ink) { CarMap.toggleStreetView() }, 1.6f)
+                add(clickable(text(if (CarMap.threeD) "3D" else "2D", 3.2f, if (CarMap.threeD) cyan else ink, medium = true).apply {
+                    gravity = Gravity.CENTER; background = surface(glass, 3.2f)
+                }) { CarMap.toggle3D() }, 1.6f)
+            }
+            if (!CarMap.streetView) {
+                add(square(R.drawable.ic_ms_add, ink) { CarMap.zoomStep(1) }, 1.6f)
+                add(square(R.drawable.ic_ms_remove, ink) { CarMap.zoomStep(-1) }, 0.8f)
+            }
+            return stack
+        }
+
+        private fun square(res: Int, tint: Int, onClick: () -> Unit): View = clickable(FrameLayout(context).apply {
+            background = surface(glass, 3.2f)
+            addView(icon(res, tint, 5f), LayoutParams(px(5f), px(5f), Gravity.CENTER))
+        }, onClick)
+
+        // --- Bottom: quick chips ----------------------------------------------------
+
+        private fun chip(res: Int?, label: String?, tint: Int, onClick: () -> Unit): View = clickable(LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = surface(glass, 4.75f)
+            val end = if (label == null) px(2.6f) else px(3.6f)
+            setPadding(if (res != null) px(2.6f) else px(3.6f), 0, end, 0)
+            res?.let { addView(icon(it, tint, 4.4f)) }
+            label?.let { addView(text(it, 3.1f, ink, medium = true).apply { if (res != null) setPadding(px(1.6f), 0, 0, 0) }) }
+        }, onClick)
+
+        private fun placeChip(kind: String, title: String, res: Int): View {
+            val eta = if (Nav.saved(kind) != null) Nav.eta(kind) else null
+            return chip(res, if (eta != null) "$title  ${Nav.durationText(eta)}" else title, muted) { actions?.saved(kind) }
+        }
+
+        private fun chips(google: Boolean): View {
+            val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            val h = px(9.5f)
+            val gap = px(1.6f)
+            val all = mutableListOf(
+                chip(R.drawable.ic_ms_cast, "Mirror", sun) { actions?.mirror() },
+                chip(R.drawable.ic_ms_apps, "Apps", ink) { actions?.apps() },
+            )
+            if (google) all += listOf(
+                placeChip("home", "Home", R.drawable.ic_ms_home),
+                placeChip("work", "Work", R.drawable.ic_ms_work),
+                chip(R.drawable.ic_ms_star, "Favorites", muted) { actions?.favorites() },
+                chip(R.drawable.ic_ms_local_gas_station, "Fuel", muted) { actions?.nearby("gas station") },
+                chip(R.drawable.ic_ms_local_parking, "Parking", muted) { actions?.nearby("parking") },
+                chip(R.drawable.ic_ms_restaurant, "Food", muted) { actions?.nearby("restaurant") },
+            )
+            val more = if (google) chip(R.drawable.ic_ms_more_horiz, null, ink) { actions?.search() } else null
+            // As many as fit beside Android Auto's buttons; More opens search for the rest.
+            val room = width - reserveRight - px(6.4f) - px(14f)
+            val spec = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+            val moreW = more?.let { it.measure(spec, MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY)); it.measuredWidth + gap } ?: 0
+            var used = 0
+            for (c in all) {
+                c.measure(spec, MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
+                val w = c.measuredWidth + if (row.childCount > 0) gap else 0
+                if (row.childCount >= 2 && used + w + moreW > room) break
+                row.addView(c, LinearLayout.LayoutParams(-2, h).apply { if (row.childCount > 0) leftMargin = gap })
+                used += w
+            }
+            more?.let { row.addView(it, LinearLayout.LayoutParams(-2, h).apply { leftMargin = gap }) }
+            return row
+        }
+
+        // --- Bottom: navigation cards ----------------------------------------------
 
         private fun card() = LinearLayout(context).apply {
             background = surface(glass, 4f)
@@ -223,58 +344,65 @@ object CarHome {
         }
 
         private fun button(label: String, primary: Boolean, onClick: () -> Unit): View = clickable(
-            text(label, 3.3f, if (primary) Color.WHITE else ink, medium = true).apply {
+            text(label, 3.3f, if (primary) onCyan else ink, medium = true).apply {
                 gravity = Gravity.CENTER
-                background = surface(if (primary) go else Color.TRANSPARENT, 5f, stroke = !primary)
+                background = surface(if (primary) cyan else Color.TRANSPARENT, 5f, stroke = !primary)
                 setPadding(px(5.5f), 0, px(5.5f), 0)
             }, onClick).also { it.elevation = 0f }
 
-        private fun searchPill(): View = clickable(LinearLayout(context).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            background = surface(glass, 5.5f)
-            setPadding(px(3.5f), 0, px(6f), 0)
-            minimumHeight = px(11f)
-            addView(icon(R.drawable.ic_ms_search, muted, 5f))
-            addView(text(Nav.busy ?: "Where to?", 3.4f, ink, medium = true).apply { setPadding(px(2.2f), 0, 0, 0) })
-        }) { actions?.search() }
-
-        private fun maneuverCard(): View? {
-            val step = Nav.nextStep ?: return null
+        /** Turn, distance and street on top; time, distance and arrival; how far along. */
+        private fun navCard(): View {
+            val step = Nav.nextStep
+            val w = minOf((width * 0.46f).toInt(), px(82f)).coerceAtLeast(px(58f))
             return card().apply {
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(px(4f), px(3f), px(6f), px(3f))
-                addView(icon(Nav.icon(step.maneuver), ink, 10f))
-                addView(LinearLayout(context).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(px(3.5f), 0, 0, 0)
-                    addView(text(Nav.distanceText(Nav.toManeuver), 5.4f, ink, medium = true))
-                    addView(text(Nav.street(step.instruction), 3.2f, muted).apply {
-                        setPadding(0, px(0.8f), 0, 0); maxWidth = px(60f)
-                    })
-                })
-            }
-        }
-
-        private fun tripCard(): View = card().apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(px(5f), px(3f), px(3f), px(3f))
-            addView(LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                addView(text(Nav.arrivalText(Nav.remainingSeconds), 4.6f, ink, medium = true))
-                addView(text("${Nav.durationText(Nav.remainingSeconds)}  ·  ${Nav.distanceText(Nav.remainingMeters)}", 3f, muted)
-                    .apply { setPadding(0, px(0.8f), 0, 0) })
-            })
-            addView(button("End", false) { Nav.end() },
-                LinearLayout.LayoutParams(-2, px(10f)).apply { leftMargin = px(5f) })
+                setPadding(px(4f), px(3.2f), px(3f), px(3.2f))
+                minimumWidth = w
+                addView(LinearLayout(context).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(icon(step?.let { Nav.icon(it.maneuver) } ?: R.drawable.ic_ms_straight, ink, 9f))
+                    addView(LinearLayout(context).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(px(3f), 0, px(2f), 0)
+                        addView(text(Nav.distanceText(Nav.toManeuver), 5.2f, ink, medium = true))
+                        addView(text(step?.let { Nav.street(it.instruction) } ?: Nav.route?.place?.name ?: "", 3.1f, muted)
+                            .apply { setPadding(0, px(0.8f), 0, 0) })
+                    }, LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(clickable(FrameLayout(context).apply {
+                        background = surface(Color.TRANSPARENT, 4f)
+                        addView(icon(R.drawable.ic_ms_close, muted, 4.6f), LayoutParams(px(4.6f), px(4.6f), Gravity.CENTER))
+                        contentDescription = "End"
+                    }) { Nav.end() }.also { it.elevation = 0f }, LinearLayout.LayoutParams(px(8.5f), px(8.5f)))
+                }, LinearLayout.LayoutParams(w - px(7f), -2))
+                addView(text("${Nav.durationText(Nav.remainingSeconds)}  ·  ${Nav.distanceText(Nav.remainingMeters)}  ·  ${Nav.arrivalText(Nav.remainingSeconds)}",
+                    3.1f, ink).apply { setPadding(0, px(2.4f), 0, 0) })
+                addView(LinearLayout(context).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(Progress(context, Nav.progress, cyan, line), LinearLayout.LayoutParams(0, px(1.1f), 1f))
+                    addView(icon(R.drawable.ic_ms_flag, cyan, 3.6f).apply {
+                        layoutParams = LinearLayout.LayoutParams(px(3.6f), px(3.6f)).apply { leftMargin = px(1.6f) }
+                    })
+                }, LinearLayout.LayoutParams(w - px(7f), -2).apply { topMargin = px(2.2f) })
+            }
         }
 
         private fun previewCard(): View {
             val r = Nav.route ?: return View(context)
+            val fav = Nav.isFavorite(r.place)
             return card().apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(px(5f), px(4f), px(5f), px(4f))
-                addView(text(r.place.name, 4.2f, ink, medium = true).apply { maxWidth = px(70f) })
-                addView(text("Arrive ${Nav.arrivalText(r.seconds)}", 3.4f, ink).apply { setPadding(0, px(1.2f), 0, 0) })
+                setPadding(px(5f), px(4f), px(4f), px(4f))
+                addView(LinearLayout(context).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(text(r.place.name, 4.2f, ink, medium = true).apply { maxWidth = px(62f) })
+                    addView(clickable(FrameLayout(context).apply {
+                        background = surface(Color.TRANSPARENT, 4f)
+                        addView(icon(R.drawable.ic_ms_star, if (fav) sun else muted, 4.6f), LayoutParams(px(4.6f), px(4.6f), Gravity.CENTER))
+                        contentDescription = if (fav) "Remove from favorites" else "Add to favorites"
+                    }) { Nav.toggleFavorite(r.place) }.also { it.elevation = 0f },
+                        LinearLayout.LayoutParams(px(8.5f), px(8.5f)).apply { leftMargin = px(1.5f) })
+                })
+                addView(text("Arrive ${Nav.arrivalText(r.seconds)}", 3.4f, ink).apply { setPadding(0, px(0.6f), 0, 0) })
                 addView(text("${Nav.durationText(r.seconds)}  ·  ${Nav.distanceText(r.meters)}", 3f, muted)
                     .apply { setPadding(0, px(0.6f), 0, 0) })
                 addView(LinearLayout(context).apply {
@@ -310,7 +438,7 @@ object CarHome {
                 if (stroke) setStroke(maxOf(1, (u * 0.15f).toInt()), line)
             }
             val mask = GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = radius * u }
-            val ripple = if (fill == sun) Color.argb(60, 0, 0, 0) else Color.argb(50, 128, 128, 128)
+            val ripple = if (fill == sun || fill == cyan) Color.argb(60, 0, 0, 0) else Color.argb(50, 128, 128, 128)
             return RippleDrawable(ColorStateList.valueOf(ripple), shape, mask)
         }
 
@@ -318,65 +446,6 @@ object CarHome {
             isClickable = true
             setOnClickListener { onClick() }
             elevation = u * 1.2f
-        }
-
-        /** A compact action pill: icon and a short name. */
-        private fun pill(res: Int, title: String, tint: Int, onClick: () -> Unit): View = clickable(LinearLayout(context).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            background = surface(glass, 5.5f)
-            setPadding(px(3.5f), 0, px(5f), 0)
-            addView(icon(res, tint, 5.2f))
-            addView(text(title, 3.4f, ink, medium = true).apply { setPadding(px(2.2f), 0, 0, 0) })
-        }, onClick)
-
-        private fun appButton(e: AppCatalog.Entry): View = clickable(FrameLayout(context).apply {
-            background = surface(glass, 5.5f)
-            addView(ImageView(context).apply { setImageBitmap(e.icon) }, LayoutParams(px(6.5f), px(6.5f), Gravity.CENTER))
-            contentDescription = e.label
-        }) { actions?.open(e) }
-
-        private fun dock(): View {
-            val paired = PairingService.isPaired(context)
-            val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-            val h = px(11f)
-            val gap = px(2f)
-            row.addView(pill(R.drawable.ic_ms_cast, "Mirror", sun) { actions?.mirror() }, LinearLayout.LayoutParams(-2, h))
-            row.addView(pill(R.drawable.ic_ms_apps, "Apps", ink) { actions?.apps() },
-                LinearLayout.LayoutParams(-2, h).apply { leftMargin = gap })
-            // Quick shortcuts to the top video apps fill the room that is left.
-            val used = px(58f)
-            val count = if (paired) ((width - used) / (h + gap)).coerceIn(0, 5).coerceAtMost(apps.size) else 0
-            apps.take(count).forEach { e ->
-                row.addView(appButton(e), LinearLayout.LayoutParams(h, h).apply { leftMargin = gap })
-            }
-            return row
-        }
-
-        /** A banner when something needs saying, or the location prompt. */
-        private fun topLeft(): View? {
-            banner?.let { msg ->
-                return LinearLayout(context).apply {
-                    gravity = Gravity.CENTER_VERTICAL
-                    background = surface(glass, 3.5f)
-                    elevation = u * 1.2f
-                    setPadding(px(4f), px(2.6f), px(4.5f), px(2.6f))
-                    addView(text(msg, 3.2f, ink, medium = true))
-                }
-            }
-            if (CarMap.hasPreciseLocation(context)) return null
-            val approximate = CarMap.hasLocationAccess(context)
-            return clickable(LinearLayout(context).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                background = surface(glass, 3.5f)
-                setPadding(px(3.2f), px(2.4f), px(4.5f), px(2.4f))
-                addView(icon(R.drawable.ic_ms_my_location, if (locationAsked) muted else sun, 4.8f))
-                addView(text(when {
-                    locationAsked -> "Allow precise location on your phone"
-                    approximate -> "Use precise location"
-                    else -> "Show my location"
-                }, 3.2f, ink, medium = true)
-                    .apply { setPadding(px(2.2f), 0, 0, 0) })
-            }) { actions?.askLocation() }
         }
 
         /** Mirroring needs the phone's OK: say so, show it is waiting, offer a way out. */
@@ -404,6 +473,42 @@ object CarHome {
                 setPadding(px(7f), 0, px(7f), 0)
             }) { stopWaiting() }.also { it.elevation = 0f },
                 LinearLayout.LayoutParams(-2, px(12f)).apply { topMargin = px(4f) })
+        }
+    }
+
+    /** A compass needle: points north as the map turns. North up shows it filled. */
+    @SuppressLint("ViewConstructor")
+    private class Compass(ctx: Context, private val ink: Int, private val accent: Int) : View(ctx) {
+        var northUp = false
+        private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        private val path = android.graphics.Path()
+
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            val cx = width / 2f; val cy = height / 2f
+            val r = minOf(width, height) * 0.3f
+            path.reset(); path.moveTo(cx, cy - r); path.lineTo(cx + r * 0.42f, cy); path.lineTo(cx - r * 0.42f, cy); path.close()
+            paint.style = android.graphics.Paint.Style.FILL
+            paint.color = accent
+            canvas.drawPath(path, paint)
+            path.reset(); path.moveTo(cx, cy + r); path.lineTo(cx + r * 0.42f, cy); path.lineTo(cx - r * 0.42f, cy); path.close()
+            paint.color = ink; paint.alpha = if (northUp) 255 else 110
+            canvas.drawPath(path, paint)
+            paint.alpha = 255
+        }
+    }
+
+    /** A thin progress line along the route. */
+    @SuppressLint("ViewConstructor")
+    private class Progress(ctx: Context, private val value: Float, private val fill: Int, private val track: Int) : View(ctx) {
+        private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        private val rect = android.graphics.RectF()
+
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            val h = height.toFloat()
+            rect.set(0f, 0f, width.toFloat(), h)
+            paint.color = track; canvas.drawRoundRect(rect, h / 2, h / 2, paint)
+            rect.right = maxOf(h, width * value)
+            paint.color = fill; canvas.drawRoundRect(rect, h / 2, h / 2, paint)
         }
     }
 

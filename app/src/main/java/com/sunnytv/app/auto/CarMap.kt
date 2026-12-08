@@ -35,7 +35,10 @@ import com.google.android.gms.maps.model.CameraPosition
 import com.google.android.gms.maps.model.LatLng
 import com.google.android.gms.maps.model.MapColorScheme
 import com.google.android.gms.maps.model.MapStyleOptions
+import com.google.android.gms.maps.model.BitmapDescriptorFactory
 import com.google.android.gms.maps.model.JointType
+import com.google.android.gms.maps.model.Marker
+import com.google.android.gms.maps.model.MarkerOptions
 import com.google.android.gms.maps.model.LatLngBounds
 import com.google.android.gms.maps.model.Polyline
 import com.google.android.gms.maps.model.PolylineOptions
@@ -161,6 +164,7 @@ object CarMap {
                 ?.putFloat("lat", lat.toFloat())?.putFloat("lon", lon.toFloat())?.apply()
             google?.let { followCamera(it, l) }
         }
+        movePuck(l)
         followStreet(l)
         Nav.update(l)
         redraw()
@@ -188,20 +192,56 @@ object CarMap {
     private const val TILT = 60f
     private const val FOLLOW_ZOOM = 17f
 
+    /** 3D (tilted, buildings standing) or flat 2D. */
+    var threeD = true; private set
+    /** North up instead of the way the car drives. */
+    var northUp = false; private set
+    /** The camera's bearing, for the compass. */
+    var bearing = 0f; private set
+    var onBearing: ((Float) -> Unit)? = null
+    private var driveZoom = 18.2f
+
+    fun toggle3D() {
+        threeD = !threeD
+        CarHome.redraw()
+        val map = google ?: return
+        val f = fix
+        if (follow && f != null) followCamera(map, f)
+        else map.animateCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder(map.cameraPosition)
+            .tilt(if (threeD) TILT else 0f).build()), 600, null)
+    }
+
+    /** The compass: back to following the car if panned away, else north up or heading up. */
+    fun compass() {
+        val map = google ?: return
+        if (!follow) { recenter(); return }
+        northUp = !northUp
+        CarHome.redraw()
+        fix?.let { followCamera(map, it) } ?: map.animateCamera(CameraUpdateFactory.newCameraPosition(
+            CameraPosition.Builder(map.cameraPosition).bearing(0f).build()), 600, null)
+    }
+
+    fun zoomStep(step: Int) {
+        val map = google ?: return zoomBy(step.toDouble())
+        if (Nav.mode == Nav.Mode.Driving) driveZoom = (driveZoom + step).coerceIn(14f, 20f)
+        map.animateCamera(CameraUpdateFactory.zoomBy(step.toFloat()), 300, null)
+    }
+
     /** Behind the car, looking the way it drives, like a car's own map. */
     private fun followCamera(map: GoogleMap, l: Location) {
         if (Nav.mode == Nav.Mode.Preview) return // The route overview stays put.
         val moving = l.hasBearing() && l.hasSpeed() && l.speed > 1.5f
         val driving = Nav.mode == Nav.Mode.Driving
         // Driving a route: a low chase camera close behind the car, road ahead up the screen.
-        val z = if (driving) 18.2f else map.cameraPosition.zoom.let { if (it < 14f) FOLLOW_ZOOM else it }
+        val z = if (driving) driveZoom else map.cameraPosition.zoom.let { if (it < 14f) FOLLOW_ZOOM else it }
         val bearing = when {
+            northUp -> 0f
             moving -> l.bearing
             driving -> routeBearing(l) ?: map.cameraPosition.bearing
             else -> map.cameraPosition.bearing
         }
         map.animateCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder()
-            .target(LatLng(l.latitude, l.longitude)).zoom(z).tilt(if (driving) 67.5f else TILT)
+            .target(LatLng(l.latitude, l.longitude)).zoom(z).tilt(if (!threeD) 0f else if (driving) 67.5f else TILT)
             .bearing(bearing).build()), 900, null)
     }
 
@@ -259,9 +299,10 @@ object CarMap {
         if (r == null) { fix?.let { followCamera(map, it) }; return }
         // The car display's own density, not the phone's: a crisp ribbon, not a marker stroke.
         val d = carDensity
-        casing = map.addPolyline(PolylineOptions().addAll(r.points).width(9 * d).color(0x403E8BFF)
+        // A thin cyan line with a soft glow around it.
+        casing = map.addPolyline(PolylineOptions().addAll(r.points).width(12 * d).color(0x3322D3EE)
             .jointType(JointType.ROUND).startCap(RoundCap()).endCap(RoundCap()).zIndex(1f))
-        line = map.addPolyline(PolylineOptions().addAll(r.points).width(5 * d).color(0xFF3E8BFF.toInt())
+        line = map.addPolyline(PolylineOptions().addAll(r.points).width(4 * d).color(0xFF3FE0FF.toInt())
             .jointType(JointType.ROUND).startCap(RoundCap()).endCap(RoundCap()).zIndex(2f))
         if (Nav.mode == Nav.Mode.Preview) {
             val b = LatLngBounds.builder()
@@ -272,22 +313,22 @@ object CarMap {
                 map.moveCamera(CameraUpdateFactory.newLatLngBounds(b.build(), (40 * d).toInt()))
                 val c = map.cameraPosition
                 map.animateCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder(c)
-                    .zoom(c.zoom - 0.3f).tilt(45f).build()), 900, null)
+                    .zoom(c.zoom - 0.3f).tilt(if (threeD) 45f else 0f).build()), 900, null)
             }
         } else fix?.let { followCamera(map, it) }
     }
 
-    /** Calm, Tesla-like styling: quiet roads, no business pins, soft labels. */
+    /** Calm, deep navy styling at night: quiet roads, soft labels, buildings in relief. */
     private fun style(dark: Boolean): String {
-        val land = if (dark) "#16181c" else "#eef0f3"
-        val road = if (dark) "#2a2d33" else "#ffffff"
-        val highway = if (dark) "#3a3e46" else "#dde2e8"
-        val water = if (dark) "#0b0d10" else "#c8d5e2"
-        val label = if (dark) "#8b9099" else "#5f6672"
-        val halo = if (dark) "#16181c" else "#eef0f3"
-        val park = if (dark) "#1a1f1c" else "#e2ebe1"
-        val building = if (dark) "#23262c" else "#e2e5ea"
-        val poi = if (dark) "#7d8592" else "#6b7380"
+        val land = if (dark) "#0c1220" else "#eef0f3"
+        val road = if (dark) "#1b2638" else "#ffffff"
+        val highway = if (dark) "#26344c" else "#dde2e8"
+        val water = if (dark) "#060a13" else "#c8d5e2"
+        val label = if (dark) "#7d8aa6" else "#5f6672"
+        val halo = if (dark) "#0c1220" else "#eef0f3"
+        val park = if (dark) "#0f1a1c" else "#e2ebe1"
+        val building = if (dark) "#1a2438" else "#e2e5ea"
+        val poi = if (dark) "#6f7c98" else "#6b7380"
         return """[
           {"elementType":"geometry","stylers":[{"color":"$land"}]},
           {"featureType":"road","elementType":"labels.icon","stylers":[{"visibility":"off"}]},
@@ -309,9 +350,48 @@ object CarMap {
         ]"""
     }
 
-    @SuppressLint("MissingPermission")
+    /** Our own car marker, a glowing arrow, instead of Google's blue dot. */
+    private var puck: Marker? = null
+    private var puckBearing = 0f
+
     private fun showMyLocation(ctx: Context, map: GoogleMap) {
-        if (hasLocationAccess(ctx)) runCatching { map.isMyLocationEnabled = true }
+        if (hasLocationAccess(ctx)) fix?.let { movePuck(it) }
+    }
+
+    private fun movePuck(l: Location) {
+        val map = google ?: return
+        if (l.hasBearing() && l.hasSpeed() && l.speed > 1.5f) puckBearing = l.bearing
+        else if (Nav.mode == Nav.Mode.Driving) routeBearing(l)?.let { puckBearing = it }
+        val at = LatLng(l.latitude, l.longitude)
+        val p = puck
+        if (p == null) {
+            puck = runCatching {
+                map.addMarker(MarkerOptions().position(at).flat(true).anchor(0.5f, 0.5f).rotation(puckBearing)
+                    .zIndex(10f).icon(BitmapDescriptorFactory.fromBitmap(puckBitmap(carDensity))))
+            }.getOrNull()
+        } else { p.position = at; p.rotation = puckBearing }
+    }
+
+    private fun puckBitmap(d: Float): Bitmap {
+        val size = (44 * d).toInt()
+        val b = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val c = Canvas(b)
+        val mid = size / 2f
+        val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = android.graphics.RadialGradient(mid, mid, mid, intArrayOf(0x6622D3EE, 0x2222D3EE, 0x0022D3EE),
+                floatArrayOf(0f, 0.55f, 1f), android.graphics.Shader.TileMode.CLAMP)
+        }
+        c.drawCircle(mid, mid, mid, glow)
+        val r = 9 * d
+        val arrow = Path().apply {
+            moveTo(mid, mid - r * 1.35f); lineTo(mid + r, mid + r * 1.05f)
+            lineTo(mid, mid + r * 0.5f); lineTo(mid - r, mid + r * 1.05f); close()
+        }
+        c.drawPath(arrow, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF3FE0FF.toInt() })
+        c.drawPath(arrow, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE; style = Paint.Style.STROKE; strokeWidth = 1.6f * d; strokeJoin = Paint.Join.ROUND
+        })
+        return b
     }
 
     /** Google's map on the car screen. Gestures come from Android Auto, not touch. */
@@ -360,6 +440,10 @@ object CarMap {
                 map.uiSettings.isIndoorLevelPickerEnabled = false
                 map.uiSettings.setAllGesturesEnabled(false)
                 map.isBuildingsEnabled = true
+                map.setOnCameraMoveListener {
+                    bearing = map.cameraPosition.bearing
+                    onBearing?.invoke(bearing)
+                }
                 map.setOnCameraIdleListener {
                     val c = map.cameraPosition
                     lat = c.target.latitude; lon = c.target.longitude; zoom = c.zoom.toDouble()
@@ -380,6 +464,7 @@ object CarMap {
         override fun onDetachedFromWindow() {
             live = false
             google = null
+            puck = null
             panorama = null
             casing = null; line = null
             runCatching { street.onPause(); street.onStop(); street.onDestroy() }
@@ -396,7 +481,10 @@ object CarMap {
     private var tilePx = 256f
 
     fun pan(dx: Float, dy: Float) {
-        google?.let { follow = false; it.moveCamera(CameraUpdateFactory.scrollBy(dx, dy)); return }
+        google?.let {
+            if (follow) { follow = false; CarHome.redraw() }
+            it.moveCamera(CameraUpdateFactory.scrollBy(dx, dy)); return
+        }
         if (!hasCamera) return
         val n = 2.0.pow(zoom) * tilePx
         val x = lonToX(lon) * n + dx
@@ -417,6 +505,7 @@ object CarMap {
     fun zoomBy(steps: Double) { zoom = (zoom + steps).coerceIn(MIN_ZOOM, MAX_ZOOM); redraw() }
 
     fun recenter() {
+        if (!follow) CarHome.redraw()
         follow = true
         fix?.let { lat = it.latitude; lon = it.longitude; hasCamera = true }
         if (zoom < 13.0) zoom = 15.5

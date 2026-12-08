@@ -52,7 +52,10 @@ class CarScreen(carContext: CarContext) : Screen(carContext) {
 
     private var surfaceW = 0
     private var surfaceH = 0
-    private val applyNow = Runnable { CarPlayer.setArea(contentArea()) }
+    private val applyNow = Runnable {
+        CarPlayer.setArea(contentArea())
+        CarHome.setVisible(visible?.let { android.graphics.Rect(it) })
+    }
 
     /** Waits for Android Auto's layout to settle, so buttons fading in and out don't resize content. */
     private fun applyArea() {
@@ -109,6 +112,12 @@ class CarScreen(carContext: CarContext) : Screen(carContext) {
         override fun apps() = safe { screenManager.push(AppsScreen(carContext)) }
         override fun open(entry: AppCatalog.Entry) = safe { CarApps.start(carContext, entry.component, entry.label) }
         override fun search() = safe { screenManager.push(PlaceSearchScreen(carContext)) }
+        override fun saved(kind: String) = safe {
+            val p = Nav.saved(kind)
+            if (p != null) Nav.preview(p) else screenManager.push(PlaceSearchScreen(carContext, saveAs = kind))
+        }
+        override fun favorites() = safe { screenManager.push(FavoritesScreen(carContext)) }
+        override fun nearby(query: String) = safe { screenManager.push(PlaceSearchScreen(carContext, query, nearby = true)) }
         override fun askLocation() = safe {
             CarHome.locationPrompted()
             openPhoneApp(carContext) { putExtra(MainActivity.EXTRA_ASK_LOCATION, true) }
