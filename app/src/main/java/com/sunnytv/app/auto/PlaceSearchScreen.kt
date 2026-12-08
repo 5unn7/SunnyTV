@@ -1,0 +1,75 @@
+package com.sunnytv.app.auto
+
+import android.os.Handler
+import android.os.Looper
+import androidx.car.app.CarContext
+import androidx.car.app.Screen
+import androidx.car.app.model.Action
+import androidx.car.app.model.ItemList
+import androidx.car.app.model.Row
+import androidx.car.app.model.SearchTemplate
+import androidx.car.app.model.Template
+import kotlin.concurrent.thread
+
+/** "Where to?": Android Auto's own search screen, with places from Google near the car. */
+class PlaceSearchScreen(carContext: CarContext) : Screen(carContext) {
+    private val main = Handler(Looper.getMainLooper())
+    private var results: List<Nav.Place> = emptyList()
+    private var loading = false
+    private var message: String? = null
+    private var query = ""
+    private var asked = ""
+
+    private val typing = Runnable { run(query) }
+
+    private fun run(q: String) {
+        if (q.isBlank() || q == asked) return
+        asked = q
+        loading = true; message = null; invalidate()
+        thread(name = "sunny-place-search") {
+            val r = Nav.search(q, CarMap.fix)
+            main.post {
+                if (asked != q) return@post
+                loading = false
+                r.onSuccess { results = it; message = if (it.isEmpty()) "No places found" else null }
+                    .onFailure { results = emptyList(); message = it.message ?: "Search failed" }
+                runCatching { invalidate() }
+            }
+        }
+    }
+
+    override fun onGetTemplate(): Template = try {
+        val b = SearchTemplate.Builder(object : SearchTemplate.SearchCallback {
+            override fun onSearchTextChanged(searchText: String) {
+                query = searchText
+                // Searches as you pause typing, not on every letter.
+                main.removeCallbacks(typing)
+                if (searchText.length >= 3) main.postDelayed(typing, 700)
+            }
+            override fun onSearchSubmitted(searchText: String) {
+                query = searchText; main.removeCallbacks(typing); run(searchText)
+            }
+        }).setHeaderAction(Action.BACK).setSearchHint("Where to?").setShowKeyboardByDefault(true)
+        if (loading) b.setLoading(true) else {
+            val items = ItemList.Builder()
+            val here = CarMap.fix
+            results.forEach { p ->
+                val row = Row.Builder().setTitle(p.name)
+                val away = here?.let { Nav.distanceText(Nav.dist(it.latitude, it.longitude, p.lat, p.lng).toInt()) }
+                listOfNotNull(away, p.address.takeIf { it.isNotBlank() }).joinToString("  ·  ")
+                    .takeIf { it.isNotBlank() }?.let { row.addText(it) }
+                row.setOnClickListener {
+                    Nav.preview(p)
+                    screenManager.popToRoot()
+                }
+                items.addItem(row.build())
+            }
+            message?.let { items.setNoItemsMessage(it) }
+            b.setItemList(items.build())
+        }
+        b.build()
+    } catch (t: Throwable) {
+        com.sunnytv.app.CrashLog.record(carContext, t)
+        SearchTemplate.Builder(object : SearchTemplate.SearchCallback {}).setHeaderAction(Action.BACK).build()
+    }
+}

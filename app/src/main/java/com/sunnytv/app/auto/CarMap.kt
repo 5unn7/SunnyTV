@@ -26,10 +26,20 @@ import com.google.android.gms.maps.CameraUpdateFactory
 import com.google.android.gms.maps.GoogleMap
 import com.google.android.gms.maps.GoogleMapOptions
 import com.google.android.gms.maps.MapView
+import com.google.android.gms.maps.StreetViewPanorama
+import com.google.android.gms.maps.StreetViewPanoramaOptions
+import com.google.android.gms.maps.StreetViewPanoramaView
+import com.google.android.gms.maps.model.StreetViewPanoramaCamera
+import com.google.android.gms.maps.model.StreetViewSource
 import com.google.android.gms.maps.model.CameraPosition
 import com.google.android.gms.maps.model.LatLng
 import com.google.android.gms.maps.model.MapColorScheme
 import com.google.android.gms.maps.model.MapStyleOptions
+import com.google.android.gms.maps.model.JointType
+import com.google.android.gms.maps.model.LatLngBounds
+import com.google.android.gms.maps.model.Polyline
+import com.google.android.gms.maps.model.PolylineOptions
+import com.google.android.gms.maps.model.RoundCap
 import com.sunnytv.app.BuildConfig
 import java.io.File
 import java.net.HttpURLConnection
@@ -151,6 +161,8 @@ object CarMap {
                 ?.putFloat("lat", lat.toFloat())?.putFloat("lon", lon.toFloat())?.apply()
             google?.let { followCamera(it, l) }
         }
+        followStreet(l)
+        Nav.update(l)
         redraw()
     }
 
@@ -178,11 +190,83 @@ object CarMap {
 
     /** Behind the car, looking the way it drives, like a car's own map. */
     private fun followCamera(map: GoogleMap, l: Location) {
+        if (Nav.mode == Nav.Mode.Preview) return // The route overview stays put.
         val moving = l.hasBearing() && l.hasSpeed() && l.speed > 1.5f
-        val z = map.cameraPosition.zoom.let { if (it < 14f) FOLLOW_ZOOM else it }
+        val driving = Nav.mode == Nav.Mode.Driving
+        // Driving a route: a low chase camera close behind the car, road ahead up the screen.
+        val z = if (driving) 18.2f else map.cameraPosition.zoom.let { if (it < 14f) FOLLOW_ZOOM else it }
+        val bearing = when {
+            moving -> l.bearing
+            driving -> routeBearing(l) ?: map.cameraPosition.bearing
+            else -> map.cameraPosition.bearing
+        }
         map.animateCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder()
-            .target(LatLng(l.latitude, l.longitude)).zoom(z).tilt(TILT)
-            .bearing(if (moving) l.bearing else map.cameraPosition.bearing).build()), 900, null)
+            .target(LatLng(l.latitude, l.longitude)).zoom(z).tilt(if (driving) 67.5f else TILT)
+            .bearing(bearing).build()), 900, null)
+    }
+
+    /** Which way the route leads from here, for the camera when the car stands still. */
+    private fun routeBearing(l: Location): Float? {
+        val pts = Nav.route?.steps?.getOrNull(Nav.stepIndex)?.points ?: return null
+        val ahead = pts.firstOrNull { Nav.dist(l.latitude, l.longitude, it.latitude, it.longitude) > 25 } ?: return null
+        val a = Location("").apply { latitude = l.latitude; longitude = l.longitude }
+        val b = Location("").apply { latitude = ahead.latitude; longitude = ahead.longitude }
+        return a.bearingTo(b)
+    }
+
+    // --- Street View, the second view ------------------------------------------------
+
+    /** Street View instead of the map, until switched back. */
+    var streetView = false; private set
+    private var panorama: StreetViewPanorama? = null
+    private var panoAt: Location? = null
+
+    fun toggleStreetView() {
+        streetView = !streetView
+        panoAt = null
+        CarHome.changed()
+        views.toList().forEach { v ->
+            if (v is GoogleLayer) v.post { v.showStreet(streetView) }
+        }
+        fix?.let { followStreet(it) }
+    }
+
+    /** Moves Street View along with the car: a new panorama every 25 m, turned to the heading. */
+    private fun followStreet(l: Location) {
+        val p = panorama ?: return
+        if (!streetView) return
+        val moved = panoAt?.distanceTo(l) ?: Float.MAX_VALUE
+        if (moved > 25f) {
+            panoAt = l
+            p.setPosition(LatLng(l.latitude, l.longitude), 60, StreetViewSource.OUTDOOR)
+        }
+        val heading = if (l.hasBearing() && l.hasSpeed() && l.speed > 1.5f) l.bearing
+            else routeBearing(l) ?: p.panoramaCamera.bearing
+        runCatching { p.animateTo(StreetViewPanoramaCamera(0f, 0f, heading), 600) }
+    }
+
+    // --- Route on the map ----------------------------------------------------------
+
+    private var casing: Polyline? = null
+    private var line: Polyline? = null
+
+    /** Draws or clears the route and moves the camera for the navigation mode. */
+    fun routeChanged() {
+        val map = google ?: return
+        val r = Nav.route
+        casing?.remove(); line?.remove(); casing = null; line = null
+        if (r == null) { fix?.let { followCamera(map, it) }; return }
+        val d = app?.resources?.displayMetrics?.density ?: 2f
+        casing = map.addPolyline(PolylineOptions().addAll(r.points).width(16 * d).color(0x553E8BFF)
+            .jointType(JointType.ROUND).startCap(RoundCap()).endCap(RoundCap()).zIndex(1f))
+        line = map.addPolyline(PolylineOptions().addAll(r.points).width(9 * d).color(0xFF3E8BFF.toInt())
+            .jointType(JointType.ROUND).startCap(RoundCap()).endCap(RoundCap()).zIndex(2f))
+        if (Nav.mode == Nav.Mode.Preview) {
+            val b = LatLngBounds.builder()
+            r.points.forEach { b.include(it) }
+            fix?.let { b.include(LatLng(it.latitude, it.longitude)) }
+            runCatching { map.animateCamera(CameraUpdateFactory.newLatLngBounds(b.build(), (48 * d).toInt()), 900, null) }
+        } else fix?.let { followCamera(map, it) }
     }
 
     /** Calm, Tesla-like styling: quiet roads, no business pins, soft labels. */
@@ -195,12 +279,14 @@ object CarMap {
         val halo = if (dark) "#16181c" else "#eef0f3"
         val park = if (dark) "#1a1f1c" else "#e2ebe1"
         val building = if (dark) "#23262c" else "#e2e5ea"
+        val poi = if (dark) "#7d8592" else "#6b7380"
         return """[
           {"elementType":"geometry","stylers":[{"color":"$land"}]},
-          {"elementType":"labels.icon","stylers":[{"visibility":"off"}]},
+          {"featureType":"road","elementType":"labels.icon","stylers":[{"visibility":"off"}]},
           {"elementType":"labels.text.fill","stylers":[{"color":"$label"}]},
           {"elementType":"labels.text.stroke","stylers":[{"color":"$halo"}]},
-          {"featureType":"poi","stylers":[{"visibility":"off"}]},
+          {"featureType":"poi","elementType":"labels.text.fill","stylers":[{"color":"$poi"}]},
+          {"featureType":"poi.business","elementType":"labels.icon","stylers":[{"visibility":"on"},{"saturation":-40},{"lightness":${if (dark) -10 else 10}}]},
           {"featureType":"poi.park","elementType":"geometry","stylers":[{"visibility":"on"},{"color":"$park"}]},
           {"featureType":"transit","stylers":[{"visibility":"off"}]},
           {"featureType":"administrative","elementType":"geometry","stylers":[{"visibility":"off"}]},
@@ -228,13 +314,30 @@ object CarMap {
                 .zoom(if (zoom < 10.0) zoom.toFloat() else FOLLOW_ZOOM).tilt(if (zoom < 10.0) 0f else TILT).build()))
         private var live = false
 
-        init { addView(view, LayoutParams(-1, -1)) }
+        /** The second view: Street View at the car's spot, facing the way it drives. */
+        private val street = StreetViewPanoramaView(context, StreetViewPanoramaOptions()
+            .userNavigationEnabled(false).zoomGesturesEnabled(false).panningGesturesEnabled(false)
+            .streetNamesEnabled(true).position(LatLng(lat, lon), 60, StreetViewSource.OUTDOOR))
+
+        init {
+            addView(street, LayoutParams(-1, -1))
+            addView(view, LayoutParams(-1, -1))
+            street.visibility = if (streetView) VISIBLE else GONE
+            view.visibility = if (streetView) GONE else VISIBLE
+        }
 
         override fun onAttachedToWindow() {
             super.onAttachedToWindow()
             views.add(this)
             live = true
             view.onCreate(null); view.onStart(); view.onResume()
+            street.onCreate(null); street.onStart(); street.onResume()
+            street.getStreetViewPanoramaAsync { p ->
+                if (!live) return@getStreetViewPanoramaAsync
+                panorama = p
+                panoAt = null
+                fix?.let { followStreet(it) }
+            }
             view.getMapAsync { map ->
                 if (!live) return@getMapAsync
                 google = map
@@ -252,14 +355,23 @@ object CarMap {
                 }
                 showMyLocation(context, map)
                 fix?.let { if (follow) followCamera(map, it) }
+                routeChanged()
                 CarHome.changed() // Re-applies the insets now that the map exists.
             }
             startLocation()
         }
 
+        fun showStreet(on: Boolean) {
+            street.visibility = if (on) VISIBLE else GONE
+            view.visibility = if (on) GONE else VISIBLE
+        }
+
         override fun onDetachedFromWindow() {
             live = false
             google = null
+            panorama = null
+            casing = null; line = null
+            runCatching { street.onPause(); street.onStop(); street.onDestroy() }
             views.remove(this)
             if (views.isEmpty()) stopLocation()
             runCatching { view.onPause(); view.onStop(); view.onDestroy() }

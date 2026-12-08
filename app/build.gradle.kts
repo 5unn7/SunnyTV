@@ -16,8 +16,8 @@ android {
         applicationId = "com.sunnytv.app"
         minSdk = 29          // Android 10: needed for audio playback capture
         targetSdk = 35
-        versionCode = 19
-        versionName = "0.6.3"
+        versionCode = 20
+        versionName = "0.6.4"
         // Google Maps on the car home. CI passes the MAPS_API_KEY secret; without it the
         // car home falls back to the CARTO map. The key is restricted to this app's signature.
         val mapsKey = System.getenv("MAPS_API_KEY") ?: (project.findProperty("MAPS_API_KEY") as String?) ?: ""

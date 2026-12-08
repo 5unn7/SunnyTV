@@ -11,6 +11,7 @@ import androidx.car.app.model.ItemList
 import androidx.car.app.model.ListTemplate
 import androidx.car.app.model.MessageTemplate
 import androidx.car.app.model.Row
+import androidx.car.app.model.SearchTemplate
 import androidx.car.app.model.Template
 import androidx.core.graphics.drawable.IconCompat
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -76,6 +77,45 @@ class AppsScreen(carContext: CarContext) : Screen(carContext) {
                 .build())
         }
         if (list.isEmpty()) items.setNoItemsMessage("No apps")
-        return ListTemplate.Builder().setTitle("Apps").setHeaderAction(Action.BACK).setSingleList(items.build()).build()
+        val search = Action.Builder()
+            .setIcon(CarIcon.Builder(IconCompat.createWithResource(carContext, R.drawable.ic_ms_search)).build())
+            .setOnClickListener { screenManager.push(AppSearchScreen(carContext, list)) }.build()
+        return ListTemplate.Builder().setTitle("Apps").setHeaderAction(Action.BACK)
+            .setActionStrip(androidx.car.app.model.ActionStrip.Builder().addAction(search).build())
+            .setSingleList(items.build()).build()
+    }
+}
+
+/** Finds an app by name, with Android Auto's search screen. */
+class AppSearchScreen(carContext: CarContext, private val all: List<AppCatalog.Entry>) : Screen(carContext) {
+    private var query = ""
+
+    override fun onGetTemplate(): Template = try {
+        val q = query.trim().lowercase()
+        val matches = if (q.isEmpty()) all else all.filter { it.label.lowercase().contains(q) }
+            .sortedBy { if (it.label.lowercase().startsWith(q)) 0 else 1 }
+        val limit = runCatching {
+            carContext.getCarService(ConstraintManager::class.java).getContentLimit(ConstraintManager.CONTENT_LIMIT_TYPE_LIST)
+        }.getOrDefault(6)
+        val items = ItemList.Builder()
+        matches.take(limit).forEach { a ->
+            items.addItem(Row.Builder()
+                .setTitle(a.label)
+                .setImage(CarIcon.Builder(IconCompat.createWithBitmap(a.icon)).build(), Row.IMAGE_TYPE_LARGE)
+                .setOnClickListener {
+                    CarApps.start(carContext, a.component, a.label)
+                    screenManager.popToRoot()
+                }
+                .build())
+        }
+        if (matches.isEmpty()) items.setNoItemsMessage("No apps match")
+        SearchTemplate.Builder(object : SearchTemplate.SearchCallback {
+            override fun onSearchTextChanged(searchText: String) { query = searchText; invalidate() }
+            override fun onSearchSubmitted(searchText: String) { query = searchText; invalidate() }
+        }).setHeaderAction(Action.BACK).setSearchHint("Search apps").setShowKeyboardByDefault(true)
+            .setInitialSearchText(query).setItemList(items.build()).build()
+    } catch (t: Throwable) {
+        com.sunnytv.app.CrashLog.record(carContext, t)
+        MessageTemplate.Builder("Something went wrong").setHeaderAction(Action.BACK).build()
     }
 }

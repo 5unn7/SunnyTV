@@ -108,6 +108,7 @@ class CarScreen(carContext: CarContext) : Screen(carContext) {
         }
         override fun apps() = safe { screenManager.push(AppsScreen(carContext)) }
         override fun open(entry: AppCatalog.Entry) = safe { CarApps.start(carContext, entry.component, entry.label) }
+        override fun search() = safe { screenManager.push(PlaceSearchScreen(carContext)) }
         override fun askLocation() = safe {
             CarHome.locationPrompted()
             openPhoneApp(carContext) { putExtra(MainActivity.EXTRA_ASK_LOCATION, true) }
@@ -119,6 +120,7 @@ class CarScreen(carContext: CarContext) : Screen(carContext) {
             override fun onCreate(owner: LifecycleOwner) = safe {
                 CarPlayer.init(carContext)
                 CarMap.init(carContext)
+                Nav.init(carContext)
                 ProjectionHolder.listeners.add(refresh)
                 CarPlayer.listeners.add(refresh)
                 CarApps.listeners.add(refresh)

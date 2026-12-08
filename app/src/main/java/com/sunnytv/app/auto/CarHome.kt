@@ -32,6 +32,7 @@ object CarHome {
         fun apps()
         fun open(entry: AppCatalog.Entry)
         fun askLocation()
+        fun search()
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -50,6 +51,9 @@ object CarHome {
 
     /** The car screen's buttons follow the home's state too. */
     val listeners = mutableSetOf<() -> Unit>()
+
+    /** Redraws the cards on the map only (cheap, for live progress). */
+    fun redraw() = main.post { shown?.render() }
 
     fun changed() = main.post {
         shown?.render()
@@ -164,18 +168,117 @@ object CarHome {
                 addView(waitingCard(), LayoutParams(-2, -2, Gravity.CENTER))
                 return
             }
-            val m = (4 * u).toInt()
-            topLeft()?.let { addView(it, LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply { setMargins(m, m, m, m) }) }
-            val dock = dock()
-            addView(dock, LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(m, m, m, m) })
-            if (CarMap.usesGoogle(context)) {
-                // Google's logo and the map's center sit in the free area, above the actions.
+            val m = (3.5f * u).toInt()
+            val google = CarMap.usesGoogle(context)
+            val column = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+            val bottom: View
+            when (Nav.mode) {
+                Nav.Mode.Driving -> {
+                    maneuverCard()?.let { column.addView(it) }
+                    bottom = tripCard()
+                    addView(bottom, LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply { setMargins(m, m, m, m) })
+                }
+                Nav.Mode.Preview -> {
+                    bottom = previewCard()
+                    addView(bottom, LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply { setMargins(m, m, m, m) })
+                }
+                Nav.Mode.Idle -> {
+                    if (google) column.addView(searchPill())
+                    bottom = dock()
+                    addView(bottom, LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(m, m, m, m) })
+                }
+            }
+            // Two views, like a car's own: the minimal 3D map, or Street View where you are.
+            if (google) column.addView(clickable(LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                background = surface(glass, 5.5f)
+                setPadding(px(3.5f), 0, px(5f), 0)
+                minimumHeight = px(11f)
+                addView(icon(if (CarMap.streetView) R.drawable.ic_ms_map else R.drawable.ic_ms_streetview, ink, 5f))
+                addView(text(if (CarMap.streetView) "Map" else "Street view", 3.4f, ink, medium = true).apply { setPadding(px(2.2f), 0, 0, 0) })
+            }) { CarMap.toggleStreetView() }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = if (column.childCount > 0) px(2f) else 0 })
+            topLeft()?.let { column.addView(it, LinearLayout.LayoutParams(-2, -2).apply { topMargin = if (column.childCount > 0) px(2f) else 0 }) }
+            if (column.childCount > 0) addView(column, LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply { setMargins(m, m, m, m) })
+            if (google) {
+                // Google's logo and the map's center sit in the free area. Driving, the car
+                // sits low on the screen so more of the road ahead shows.
                 post {
                     val root = parent as? View ?: return@post
-                    CarMap.setInsets(left, top, root.width - right, root.height - (top + dock.top))
+                    val driving = Nav.mode == Nav.Mode.Driving
+                    val topInset = top + if (driving) (height * 0.42f).toInt() else 0
+                    val bottomInset = if (Nav.mode == Nav.Mode.Idle) root.height - (top + bottom.top) else m
+                    CarMap.setInsets(left, topInset, root.width - right, bottomInset)
                 }
             } else addView(text(CarMap.ATTRIBUTION, 1.7f, muted).apply { alpha = 0.7f },
                 LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, m, (u * 1.2f).toInt()) })
+        }
+
+        // --- Navigation cards ------------------------------------------------------
+
+        private fun card() = LinearLayout(context).apply {
+            background = surface(glass, 4f)
+            elevation = u * 1.2f
+        }
+
+        private fun button(label: String, primary: Boolean, onClick: () -> Unit): View = clickable(
+            text(label, 3.3f, if (primary) onSun else ink, medium = true).apply {
+                gravity = Gravity.CENTER
+                background = surface(if (primary) sun else Color.TRANSPARENT, 5f, stroke = !primary)
+                setPadding(px(5.5f), 0, px(5.5f), 0)
+            }, onClick).also { it.elevation = 0f }
+
+        private fun searchPill(): View = clickable(LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = surface(glass, 5.5f)
+            setPadding(px(3.5f), 0, px(6f), 0)
+            minimumHeight = px(11f)
+            addView(icon(R.drawable.ic_ms_search, muted, 5f))
+            addView(text(Nav.busy ?: "Where to?", 3.4f, ink, medium = true).apply { setPadding(px(2.2f), 0, 0, 0) })
+        }) { actions?.search() }
+
+        private fun maneuverCard(): View? {
+            val step = Nav.nextStep ?: return null
+            return card().apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(px(4f), px(3f), px(6f), px(3f))
+                addView(icon(Nav.icon(step.maneuver), ink, 10f))
+                addView(LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(px(3.5f), 0, 0, 0)
+                    addView(text(Nav.distanceText(Nav.toManeuver), 5.4f, ink, medium = true))
+                    addView(text(Nav.street(step.instruction), 3.2f, muted).apply {
+                        setPadding(0, px(0.8f), 0, 0); maxWidth = px(60f)
+                    })
+                })
+            }
+        }
+
+        private fun tripCard(): View = card().apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(px(5f), px(3f), px(3f), px(3f))
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(text(Nav.arrivalText(Nav.remainingSeconds), 4.6f, ink, medium = true))
+                addView(text("${Nav.durationText(Nav.remainingSeconds)}  ·  ${Nav.distanceText(Nav.remainingMeters)}", 3f, muted)
+                    .apply { setPadding(0, px(0.8f), 0, 0) })
+            })
+            addView(button("End", false) { Nav.end() },
+                LinearLayout.LayoutParams(-2, px(10f)).apply { leftMargin = px(5f) })
+        }
+
+        private fun previewCard(): View {
+            val r = Nav.route ?: return View(context)
+            return card().apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(px(5f), px(4f), px(5f), px(4f))
+                addView(text(r.place.name, 4.4f, ink, medium = true).apply { maxWidth = px(70f) })
+                addView(text("${Nav.durationText(r.seconds)}  ·  ${Nav.distanceText(r.meters)}  ·  Arrive ${Nav.arrivalText(r.seconds)}", 3f, muted)
+                    .apply { setPadding(0, px(1f), 0, 0) })
+                addView(LinearLayout(context).apply {
+                    addView(button("Go", true) { Nav.go() }, LinearLayout.LayoutParams(-2, px(10f)))
+                    addView(button("Cancel", false) { Nav.end() }, LinearLayout.LayoutParams(-2, px(10f)).apply { leftMargin = px(2f) })
+                }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = px(3f) })
+            }
         }
 
         // --- Pieces --------------------------------------------------------------
@@ -214,54 +317,34 @@ object CarHome {
             elevation = u * 1.2f
         }
 
-        /** A main action: icon, a name, and one short line on what it does. */
-        private fun tile(res: Int, title: String, hint: String, primary: Boolean, onClick: () -> Unit): View {
-            val fg = if (primary) onSun else ink
-            val sub = if (primary) Color.argb(190, 20, 12, 6) else muted
-            return clickable(LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = surface(if (primary) sun else glass, 4.5f, stroke = !primary)
-                setPadding(px(4f), 0, px(5f), 0)
-                addView(icon(res, fg, 8f))
-                addView(LinearLayout(context).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(px(3f), 0, 0, 0)
-                    addView(text(title, 4.4f, fg, medium = true))
-                    addView(text(hint, 2.7f, sub).apply { setPadding(0, px(1.2f), 0, 0) })
-                }, LinearLayout.LayoutParams(0, -2, 1f))
-            }, onClick)
-        }
+        /** A compact action pill: icon and a short name. */
+        private fun pill(res: Int, title: String, tint: Int, onClick: () -> Unit): View = clickable(LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = surface(glass, 5.5f)
+            setPadding(px(3.5f), 0, px(5f), 0)
+            addView(icon(res, tint, 5.2f))
+            addView(text(title, 3.4f, ink, medium = true).apply { setPadding(px(2.2f), 0, 0, 0) })
+        }, onClick)
 
-        private fun appButton(e: AppCatalog.Entry): View = clickable(LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            background = surface(glass, 4.5f)
-            addView(ImageView(context).apply { setImageBitmap(e.icon) }, LinearLayout.LayoutParams(px(9.5f), px(9.5f)))
-            addView(text(e.label, 2.5f, muted).apply {
-                gravity = Gravity.CENTER
-                setPadding(px(1f), px(1.4f), px(1f), 0)
-            }, LinearLayout.LayoutParams(-1, -2))
+        private fun appButton(e: AppCatalog.Entry): View = clickable(FrameLayout(context).apply {
+            background = surface(glass, 5.5f)
+            addView(ImageView(context).apply { setImageBitmap(e.icon) }, LayoutParams(px(6.5f), px(6.5f), Gravity.CENTER))
+            contentDescription = e.label
         }) { actions?.open(e) }
 
         private fun dock(): View {
             val paired = PairingService.isPaired(context)
-            val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-            val h = px(22f)
-            val gap = px(2.5f)
-            val avail = width - px(8f)
-            // Two main actions share the row; quick app shortcuts fill what is left.
-            val mainW = minOf(px(56f), (avail - gap) / 2)
-            val appW = px(17f)
-            val room = avail - mainW * 2 - gap
-            val count = if (paired) (room / (appW + gap)).coerceIn(0, 4).coerceAtMost(apps.size) else 0
-            row.addView(tile(R.drawable.ic_ms_cast, "Mirror phone", "Show your phone screen", true) { actions?.mirror() },
-                LinearLayout.LayoutParams(mainW, h))
-            row.addView(tile(R.drawable.ic_ms_apps, "Apps",
-                if (paired) "Run an app on this screen" else "One-time setup on your phone", false) { actions?.apps() },
-                LinearLayout.LayoutParams(mainW, h).apply { leftMargin = gap })
+            val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            val h = px(11f)
+            val gap = px(2f)
+            row.addView(pill(R.drawable.ic_ms_cast, "Mirror", sun) { actions?.mirror() }, LinearLayout.LayoutParams(-2, h))
+            row.addView(pill(R.drawable.ic_ms_apps, "Apps", ink) { actions?.apps() },
+                LinearLayout.LayoutParams(-2, h).apply { leftMargin = gap })
+            // Quick shortcuts to the top video apps fill the room that is left.
+            val used = px(58f)
+            val count = if (paired) ((width - used) / (h + gap)).coerceIn(0, 5).coerceAtMost(apps.size) else 0
             apps.take(count).forEach { e ->
-                row.addView(appButton(e), LinearLayout.LayoutParams(appW, h).apply { leftMargin = gap })
+                row.addView(appButton(e), LinearLayout.LayoutParams(h, h).apply { leftMargin = gap })
             }
             return row
         }
