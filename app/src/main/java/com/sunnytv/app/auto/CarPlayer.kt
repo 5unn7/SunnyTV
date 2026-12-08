@@ -511,6 +511,8 @@ object CarPlayer {
     private fun edgeToEdge(p: Presentation) {
         p.window?.apply {
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            // Android's automatic dark mode would recolor SunnyTV's own colors at night.
+            decorView.isForceDarkAllowed = false
             @Suppress("DEPRECATION")
             decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or
                 View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or

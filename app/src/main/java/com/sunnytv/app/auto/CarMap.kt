@@ -248,6 +248,7 @@ object CarMap {
     // --- Route on the map ----------------------------------------------------------
 
     private var casing: Polyline? = null
+    private var carDensity = 1.5f
     private var line: Polyline? = null
 
     /** Draws or clears the route and moves the camera for the navigation mode. */
@@ -256,16 +257,23 @@ object CarMap {
         val r = Nav.route
         casing?.remove(); line?.remove(); casing = null; line = null
         if (r == null) { fix?.let { followCamera(map, it) }; return }
-        val d = app?.resources?.displayMetrics?.density ?: 2f
-        casing = map.addPolyline(PolylineOptions().addAll(r.points).width(16 * d).color(0x553E8BFF)
+        // The car display's own density, not the phone's: a crisp ribbon, not a marker stroke.
+        val d = carDensity
+        casing = map.addPolyline(PolylineOptions().addAll(r.points).width(9 * d).color(0x403E8BFF)
             .jointType(JointType.ROUND).startCap(RoundCap()).endCap(RoundCap()).zIndex(1f))
-        line = map.addPolyline(PolylineOptions().addAll(r.points).width(9 * d).color(0xFF3E8BFF.toInt())
+        line = map.addPolyline(PolylineOptions().addAll(r.points).width(5 * d).color(0xFF3E8BFF.toInt())
             .jointType(JointType.ROUND).startCap(RoundCap()).endCap(RoundCap()).zIndex(2f))
         if (Nav.mode == Nav.Mode.Preview) {
             val b = LatLngBounds.builder()
             r.points.forEach { b.include(it) }
             fix?.let { b.include(LatLng(it.latitude, it.longitude)) }
-            runCatching { map.animateCamera(CameraUpdateFactory.newLatLngBounds(b.build(), (48 * d).toInt()), 900, null) }
+            // The whole route, then tilted for depth.
+            runCatching {
+                map.moveCamera(CameraUpdateFactory.newLatLngBounds(b.build(), (40 * d).toInt()))
+                val c = map.cameraPosition
+                map.animateCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder(c)
+                    .zoom(c.zoom - 0.3f).tilt(45f).build()), 900, null)
+            }
         } else fix?.let { followCamera(map, it) }
     }
 
@@ -290,6 +298,8 @@ object CarMap {
           {"featureType":"poi.park","elementType":"geometry","stylers":[{"visibility":"on"},{"color":"$park"}]},
           {"featureType":"transit","stylers":[{"visibility":"off"}]},
           {"featureType":"administrative","elementType":"geometry","stylers":[{"visibility":"off"}]},
+          {"featureType":"administrative.neighborhood","elementType":"labels","stylers":[{"visibility":"off"}]},
+          {"featureType":"administrative.land_parcel","stylers":[{"visibility":"off"}]},
           {"featureType":"landscape.man_made","elementType":"geometry","stylers":[{"color":"$building"}]},
           {"featureType":"road","elementType":"geometry","stylers":[{"color":"$road"}]},
           {"featureType":"road.highway","elementType":"geometry","stylers":[{"color":"$highway"}]},
@@ -320,6 +330,7 @@ object CarMap {
             .streetNamesEnabled(true).position(LatLng(lat, lon), 60, StreetViewSource.OUTDOOR))
 
         init {
+            carDensity = resources.displayMetrics.density
             addView(street, LayoutParams(-1, -1))
             addView(view, LayoutParams(-1, -1))
             street.visibility = if (streetView) VISIBLE else GONE

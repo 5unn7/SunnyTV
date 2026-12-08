@@ -144,6 +144,8 @@ object CarHome {
         private val line = if (dark) Color.argb(40, 255, 255, 255) else Color.argb(28, 0, 0, 0)
         private val sun = Color.rgb(255, 138, 61)
         private val onSun = Color.rgb(20, 12, 6)
+        /** The route's blue, for Go: the same color as the line it starts. */
+        private val go = Color.rgb(62, 139, 255)
 
         /** One layout unit: 1% of the shorter side, so every car screen gets the same proportions. */
         private var u = 1f
@@ -221,9 +223,9 @@ object CarHome {
         }
 
         private fun button(label: String, primary: Boolean, onClick: () -> Unit): View = clickable(
-            text(label, 3.3f, if (primary) onSun else ink, medium = true).apply {
+            text(label, 3.3f, if (primary) Color.WHITE else ink, medium = true).apply {
                 gravity = Gravity.CENTER
-                background = surface(if (primary) sun else Color.TRANSPARENT, 5f, stroke = !primary)
+                background = surface(if (primary) go else Color.TRANSPARENT, 5f, stroke = !primary)
                 setPadding(px(5.5f), 0, px(5.5f), 0)
             }, onClick).also { it.elevation = 0f }
 
@@ -271,9 +273,10 @@ object CarHome {
             return card().apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(px(5f), px(4f), px(5f), px(4f))
-                addView(text(r.place.name, 4.4f, ink, medium = true).apply { maxWidth = px(70f) })
-                addView(text("${Nav.durationText(r.seconds)}  ·  ${Nav.distanceText(r.meters)}  ·  Arrive ${Nav.arrivalText(r.seconds)}", 3f, muted)
-                    .apply { setPadding(0, px(1f), 0, 0) })
+                addView(text(r.place.name, 4.2f, ink, medium = true).apply { maxWidth = px(70f) })
+                addView(text("Arrive ${Nav.arrivalText(r.seconds)}", 3.4f, ink).apply { setPadding(0, px(1.2f), 0, 0) })
+                addView(text("${Nav.durationText(r.seconds)}  ·  ${Nav.distanceText(r.meters)}", 3f, muted)
+                    .apply { setPadding(0, px(0.6f), 0, 0) })
                 addView(LinearLayout(context).apply {
                     addView(button("Go", true) { Nav.go() }, LinearLayout.LayoutParams(-2, px(10f)))
                     addView(button("Cancel", false) { Nav.end() }, LinearLayout.LayoutParams(-2, px(10f)).apply { leftMargin = px(2f) })
