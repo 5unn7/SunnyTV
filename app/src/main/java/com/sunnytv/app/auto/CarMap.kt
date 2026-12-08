@@ -92,6 +92,10 @@ object CarMap {
         ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
             ctx.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
+    /** Approximate location (Android's "Approximate" choice) is off by up to 3 km: too coarse for a car map. */
+    fun hasPreciseLocation(ctx: Context) =
+        ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
     private val listener = LocationListener { onFix(it) }
     private var listening = false
 
@@ -100,12 +104,30 @@ object CarMap {
         val ctx = app ?: return
         if (listening || !hasLocationAccess(ctx)) return
         val lm = ctx.getSystemService(LocationManager::class.java) ?: return
-        val providers = if (Build.VERSION.SDK_INT >= 31 && lm.hasProvider(LocationManager.FUSED_PROVIDER))
-            listOf(LocationManager.FUSED_PROVIDER)
-        else listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+        val precise = hasPreciseLocation(ctx)
+        // GPS straight from the phone, every second; the fused and network fixes only
+        // bridge the time until GPS locks on.
+        val providers = buildList {
+            if (precise) add(LocationManager.GPS_PROVIDER)
+            if (Build.VERSION.SDK_INT >= 31 && lm.hasProvider(LocationManager.FUSED_PROVIDER)) add(LocationManager.FUSED_PROVIDER)
+            else add(LocationManager.NETWORK_PROVIDER)
+        }
         providers.forEach { p ->
-            runCatching { lm.getLastKnownLocation(p)?.let { if (fix == null) onFix(it) } }
-            runCatching { lm.requestLocationUpdates(p, 1000L, 2f, listener, Looper.getMainLooper()); listening = true }
+            runCatching {
+                lm.getLastKnownLocation(p)?.let { l ->
+                    val age = (android.os.SystemClock.elapsedRealtimeNanos() - l.elapsedRealtimeNanos) / 1_000_000_000L
+                    if (age < 120 && (fix == null || l.accuracy < fix!!.accuracy)) onFix(l)
+                }
+            }
+            runCatching {
+                if (Build.VERSION.SDK_INT >= 31) {
+                    val req = android.location.LocationRequest.Builder(1000L)
+                        .setQuality(android.location.LocationRequest.QUALITY_HIGH_ACCURACY)
+                        .setMinUpdateDistanceMeters(0f).build()
+                    lm.requestLocationUpdates(p, req, ctx.mainExecutor, listener)
+                } else lm.requestLocationUpdates(p, 1000L, 0f, listener, Looper.getMainLooper())
+                listening = true
+            }
         }
     }
 
@@ -118,7 +140,9 @@ object CarMap {
     private fun onFix(l: Location) {
         // Network fixes are coarse: keep a recent GPS fix over them.
         val prev = fix
-        if (prev != null && l.accuracy > prev.accuracy * 3 && l.time - prev.time < 10_000) return
+        // A coarse fix never replaces a good one that is still fresh.
+        if (prev != null && l.accuracy > maxOf(prev.accuracy * 2, 25f) &&
+            (l.elapsedRealtimeNanos - prev.elapsedRealtimeNanos) < 20_000_000_000L) return
         fix = l
         if (follow || prev == null) {
             if (prev == null && zoom < 10.0) zoom = 15.5
@@ -132,7 +156,7 @@ object CarMap {
 
     /** Called when the car home appears or the phone grants location. */
     fun refreshLocation() {
-        if (views.isNotEmpty()) startLocation()
+        if (views.isNotEmpty()) { stopLocation(); startLocation() }
         app?.let { ctx -> google?.let { showMyLocation(ctx, it) } }
     }
 

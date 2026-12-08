@@ -278,13 +278,18 @@ object CarHome {
                     addView(text(msg, 3.2f, ink, medium = true))
                 }
             }
-            if (CarMap.hasLocationAccess(context)) return null
+            if (CarMap.hasPreciseLocation(context)) return null
+            val approximate = CarMap.hasLocationAccess(context)
             return clickable(LinearLayout(context).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 background = surface(glass, 3.5f)
                 setPadding(px(3.2f), px(2.4f), px(4.5f), px(2.4f))
                 addView(icon(R.drawable.ic_ms_my_location, if (locationAsked) muted else sun, 4.8f))
-                addView(text(if (locationAsked) "Allow location on your phone" else "Show my location", 3.2f, ink, medium = true)
+                addView(text(when {
+                    locationAsked -> "Allow precise location on your phone"
+                    approximate -> "Use precise location"
+                    else -> "Show my location"
+                }, 3.2f, ink, medium = true)
                     .apply { setPadding(px(2.2f), 0, 0, 0) })
             }) { actions?.askLocation() }
         }

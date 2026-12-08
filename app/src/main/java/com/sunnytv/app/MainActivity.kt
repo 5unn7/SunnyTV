@@ -145,7 +145,7 @@ class MainActivity : ComponentActivity() {
 
     /** Requests from the car screen that need the phone: location for the map, or setup. */
     private fun handleCarAsk(i: Intent?) {
-        if (i?.getBooleanExtra(EXTRA_ASK_LOCATION, false) == true && !CarMap.hasLocationAccess(this)) {
+        if (i?.getBooleanExtra(EXTRA_ASK_LOCATION, false) == true && !CarMap.hasPreciseLocation(this)) {
             requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 3)
         }
         if (i?.getBooleanExtra(EXTRA_OPEN_SETUP, false) == true) { page = "settings"; showSetup = true }
@@ -153,7 +153,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 3) { CarMap.init(this); CarMap.refreshLocation(); CarHome.changed() }
+        if (requestCode == 3) {
+            // Android stops asking after two refusals: open SunnyTV's settings instead.
+            if (!CarMap.hasPreciseLocation(this) && !shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_FINE_LOCATION)) {
+                runCatching { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
+            }
+            CarMap.init(this); CarMap.refreshLocation(); CarHome.changed()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
