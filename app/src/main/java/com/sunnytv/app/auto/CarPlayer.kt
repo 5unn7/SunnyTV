@@ -6,6 +6,7 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.SurfaceTexture
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -259,7 +260,7 @@ object CarPlayer {
             override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
         }
         mirrorView = tv
-        picture = android.graphics.RectF(0f, 0f, 1f, 1f); candidate = null
+        resetPicture()
         p.setContentView(rooted(p, tv))
         p.show()
         edgeToEdge(p)
@@ -294,7 +295,7 @@ object CarPlayer {
                 val ow = srcW; val oh = srcH
                 readSource()
                 if (ow == srcW && oh == srcH) return
-                picture = android.graphics.RectF(0f, 0f, 1f, 1f); candidate = null
+                resetPicture()
                 val tv = mirrorView ?: return
                 val s = mirrorSurface ?: return
                 tv.surfaceTexture?.setDefaultBufferSize(srcW, srcH)
@@ -336,48 +337,92 @@ object CarPlayer {
         })
     }
 
-    // --- Finding the picture inside the phone's black bars -----------------------
+    // --- Finding the picture inside the phone's own bars -------------------------
+    //
+    // A 16:9 or 2.39:1 video on a 20:9 phone has bars around it, black or the gray of
+    // Android's letterbox. They are not content, so the car scales by what is inside.
+    // Bars are always centered, so the picture never moves up or down, only scales.
+    // It grows at once (subtitles in the bar stay visible) and only shrinks once the
+    // last several looks all agree, so dark scenes and fades never make it jump.
 
-    /** The part of the phone picture that is not black bars, as fractions of it. */
-    private var picture = android.graphics.RectF(0f, 0f, 1f, 1f)
-    private var candidate: android.graphics.RectF? = null
+    /** The part of the phone picture that is not bars, as fractions of it. Always centered. */
+    private var picture = RectF(0f, 0f, 1f, 1f)
+    private val looks = ArrayDeque<RectF>()
+    private var settle: android.animation.ValueAnimator? = null
 
     private val measure = object : Runnable {
         override fun run() {
             val tv = mirrorView ?: return
             if (tv.isAvailable && srcW > 0 && srcH > 0) detectContent(tv)
-            main.postDelayed(this, 1500)
+            main.postDelayed(this, LOOK_MS)
         }
     }
 
     private fun startMeasuring() { main.removeCallbacks(measure); main.postDelayed(measure, 800) }
 
+    /** Forget what was measured: a new source or a rotated phone. */
+    private fun resetPicture() {
+        settle?.cancel(); settle = null
+        looks.clear()
+        picture = RectF(0f, 0f, 1f, 1f)
+    }
+
     private fun detectContent(tv: TextureView) {
-        val bw = 64
+        val found = measureContent(tv) ?: return
+        looks.addLast(found)
+        while (looks.size > LOOKS) looks.removeFirst()
+        // The biggest picture seen lately: a dark scene or a fade can only hide content, never add it.
+        val target = RectF(found).apply { looks.forEach { union(it) } }
+        if (close(target, picture)) return
+        animateTo(target)
+    }
+
+    /** One look at the phone picture: the centered box inside uniform bars, or null if it says nothing. */
+    private fun measureContent(tv: TextureView): RectF? {
+        val bw = 72
         val bh = (bw * srcH / srcW).coerceIn(16, 160)
-        val bmp = runCatching { tv.getBitmap(bw, bh) }.getOrNull() ?: return
+        val bmp = runCatching { tv.getBitmap(bw, bh) }.getOrNull() ?: return null
         val px = IntArray(bw * bh)
         bmp.getPixels(px, 0, bw, 0, 0, bw, bh)
         bmp.recycle()
-        fun lit(p: Int) = ((p shr 16 and 255) * 3 + (p shr 8 and 255) * 6 + (p and 255)) / 10 > 22
-        val cols = IntArray(bw); val rows = IntArray(bh)
-        for (y in 0 until bh) for (x in 0 until bw) if (lit(px[y * bw + x])) { cols[x]++; rows[y]++ }
-        val minCol = maxOf(1, bh / 50); val minRow = maxOf(1, bw / 50)
-        val l = cols.indexOfFirst { it >= minCol }; val r = cols.indexOfLast { it >= minCol }
-        val t = rows.indexOfFirst { it >= minRow }; val b = rows.indexOfLast { it >= minRow }
-        if (l < 0 || t < 0) return // A dark scene says nothing about the bars: keep what we have.
-        val found = android.graphics.RectF(l.toFloat() / bw, t.toFloat() / bh, (r + 1f) / bw, (b + 1f) / bh)
-        if (found.width() * found.height() < 0.3f) return
-        fun near(a: android.graphics.RectF, o: android.graphics.RectF) =
-            kotlin.math.abs(a.left - o.left) < 0.03f && kotlin.math.abs(a.right - o.right) < 0.03f &&
-                kotlin.math.abs(a.top - o.top) < 0.03f && kotlin.math.abs(a.bottom - o.bottom) < 0.03f
-        if (near(found, picture)) { candidate = null; return }
-        // Bigger content shows at once; smaller must hold for two looks, so a fade doesn't zoom in.
-        val grows = found.contains(picture) || found.width() * found.height() > picture.width() * picture.height()
-        val prev = candidate
-        if (grows || (prev != null && near(prev, found))) {
-            picture = found; candidate = null; layoutMirror()
-        } else candidate = found
+        val luma = IntArray(px.size) { val p = px[it]; ((p shr 16 and 255) * 3 + (p shr 8 and 255) * 6 + (p and 255)) / 10 }
+        // A bar line is one flat color (black, or a letterbox gray). Picture lines have detail.
+        fun flat(get: (Int) -> Int, n: Int): Boolean {
+            var lo = 255; var hi = 0
+            for (i in 0 until n) { val v = get(i); if (v < lo) lo = v; if (v > hi) hi = v }
+            return hi - lo <= FLAT
+        }
+        val rowFlat = BooleanArray(bh) { y -> flat({ luma[y * bw + it] }, bw) }
+        val colFlat = BooleanArray(bw) { x -> flat({ luma[it * bw + x] }, bh) }
+        if (rowFlat.all { it } || colFlat.all { it }) return null // A dark or blank frame says nothing.
+        val top = rowFlat.indexOfFirst { !it }; val bottom = bh - 1 - rowFlat.indexOfLast { !it }
+        val left = colFlat.indexOfFirst { !it }; val right = bw - 1 - colFlat.indexOfLast { !it }
+        // Centered bars: the thinner side wins, so subtitles in one bar or a dark sky never shift it.
+        val my = minOf(top, bottom).toFloat() / bh
+        val mx = minOf(left, right).toFloat() / bw
+        val r = RectF(mx, my, 1f - mx, 1f - my)
+        return r.takeIf { it.width() * it.height() >= 0.3f }
+    }
+
+    private fun close(a: RectF, b: RectF) =
+        kotlin.math.abs(a.width() - b.width()) < 0.03f && kotlin.math.abs(a.height() - b.height()) < 0.03f
+
+    /** Eases to a new size so a real change reads as one smooth zoom, never a jump. */
+    private fun animateTo(target: RectF) {
+        settle?.cancel()
+        val from = RectF(picture)
+        settle = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 350
+            interpolator = android.view.animation.DecelerateInterpolator()
+            addUpdateListener {
+                val f = it.animatedValue as Float
+                picture = RectF(
+                    from.left + (target.left - from.left) * f, from.top + (target.top - from.top) * f,
+                    from.right + (target.right - from.right) * f, from.bottom + (target.bottom - from.bottom) * f)
+                layoutMirror()
+            }
+            start()
+        }
     }
 
     /** A calm full-screen card, for example while a chat app is open on the phone. */
@@ -538,6 +583,7 @@ object CarPlayer {
         player?.release(); player = null
         videoView = null
         mirrorView = null
+        settle?.cancel(); settle = null
         appView = null
         map = null
         content = null
@@ -576,4 +622,10 @@ object CarPlayer {
     }
 
     private fun notifyListeners() = listeners.toList().forEach { it() }
+
+    private const val LOOK_MS = 1000L
+    /** Looks that must all agree before the picture shrinks: about 8 seconds. */
+    private const val LOOKS = 8
+    /** Brightness spread (0 to 255) a line may have and still count as a bar. */
+    private const val FLAT = 14
 }
