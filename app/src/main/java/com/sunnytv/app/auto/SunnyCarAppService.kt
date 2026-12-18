@@ -1,7 +1,6 @@
 package com.sunnytv.app.auto
 
 import android.content.Intent
-import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
 import androidx.car.app.CarAppService
 import androidx.car.app.Screen
@@ -15,19 +14,17 @@ import androidx.car.app.validation.HostValidator
  */
 class SunnyCarAppService : CarAppService() {
 
-    override fun createHostValidator(): HostValidator =
-        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
-            HostValidator.ALLOW_ALL_HOSTS_VALIDATOR
-        } else {
-            HostValidator.Builder(applicationContext)
-                .addAllowedHosts(androidx.car.app.R.array.hosts_allowlist_sample)
-                .build()
-        }
+    /*
+     * Any Android Auto build may connect. The sample allowlist only knows the host
+     * signatures that shipped with this library version, so a newer Android Auto could
+     * be turned away. SunnyTV is sideloaded, never on Play, so there is nothing to gain.
+     */
+    override fun createHostValidator(): HostValidator = HostValidator.ALLOW_ALL_HOSTS_VALIDATOR
 
     override fun onCreateSession(): Session = object : Session() {
         private var screen: CarScreen? = null
 
-        // One screen: the map home, which turns into whatever is playing and back.
+        // One screen: the home, which turns into whatever is playing and back.
         override fun onCreateScreen(intent: Intent): Screen = CarScreen(carContext).also { screen = it }
 
         override fun onCarConfigurationChanged(newConfiguration: Configuration) {

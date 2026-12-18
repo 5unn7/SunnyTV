@@ -25,8 +25,8 @@ import kotlin.concurrent.thread
 /**
  * SunnyTV's one screen inside Android Auto. It uses the navigation template, the only
  * Car App template that gives an app the full drawing surface. Idle, the surface is the
- * home: a live map with Mirror, Apps and quick app shortcuts on top ([CarHome]). Mirroring,
- * an app on the car or a video replace it, and the home comes back when they end.
+ * home: Mirror and app tiles that fit any pane size ([CarHome]). Mirroring, an app on the
+ * car or a video replace it edge to edge, and the home comes back when they end.
  */
 class CarScreen(carContext: CarContext) : Screen(carContext) {
 
@@ -91,10 +91,6 @@ class CarScreen(carContext: CarContext) : Screen(carContext) {
         override fun onScroll(distanceX: Float, distanceY: Float) = safe {
             if (CarApps.active) CarApps.scroll(distanceX, distanceY) else CarPlayer.scroll(distanceX, distanceY)
         }
-        override fun onScale(focusX: Float, focusY: Float, scaleFactor: Float) = safe {
-            // Android Auto sends a negative factor for a double tap: zoom in one step.
-            if (!CarApps.active) CarPlayer.scale(if (scaleFactor < 0f) 2f else scaleFactor)
-        }
     }
 
     private val homeActions = object : CarHome.Actions {
@@ -110,17 +106,10 @@ class CarScreen(carContext: CarContext) : Screen(carContext) {
             }
         }
         override fun apps() = safe { screenManager.push(AppsScreen(carContext)) }
-        override fun open(entry: AppCatalog.Entry) = safe { CarApps.start(carContext, entry.component, entry.label) }
-        override fun search() = safe { screenManager.push(PlaceSearchScreen(carContext)) }
-        override fun saved(kind: String) = safe {
-            val p = Nav.saved(kind)
-            if (p != null) Nav.preview(p) else screenManager.push(PlaceSearchScreen(carContext, saveAs = kind))
-        }
-        override fun favorites() = safe { screenManager.push(FavoritesScreen(carContext)) }
-        override fun nearby(query: String) = safe { screenManager.push(PlaceSearchScreen(carContext, query, nearby = true)) }
-        override fun askLocation() = safe {
-            CarHome.locationPrompted()
-            openPhoneApp(carContext) { putExtra(MainActivity.EXTRA_ASK_LOCATION, true) }
+        override fun open(entry: AppCatalog.Entry) = safe {
+            // Apps need the one-time setup; the list screen explains it.
+            if (PairingService.isPaired(carContext)) CarApps.start(carContext, entry.component, entry.label)
+            else screenManager.push(AppsScreen(carContext))
         }
     }
 
@@ -128,8 +117,6 @@ class CarScreen(carContext: CarContext) : Screen(carContext) {
         lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onCreate(owner: LifecycleOwner) = safe {
                 CarPlayer.init(carContext)
-                CarMap.init(carContext)
-                Nav.init(carContext)
                 ProjectionHolder.listeners.add(refresh)
                 CarPlayer.listeners.add(refresh)
                 CarApps.listeners.add(refresh)
@@ -144,9 +131,8 @@ class CarScreen(carContext: CarContext) : Screen(carContext) {
                 }
             }
             override fun onStart(owner: LifecycleOwner) = safe {
-                // Day or night may have changed, or location was allowed on the phone.
+                // Day or night may have changed.
                 CarPlayer.showHome(carContext.isDarkMode)
-                CarMap.refreshLocation()
                 CarHome.changed()
             }
             override fun onDestroy(owner: LifecycleOwner) {
@@ -216,20 +202,14 @@ class CarScreen(carContext: CarContext) : Screen(carContext) {
             strip.addAction(iconAction(R.drawable.ic_ms_stop) { AutoMirrorService.stop(carContext) })
             return NavigationTemplate.Builder().setActionStrip(strip.build()).build()
         }
-        // Home. The same actions as on the map, for cars driven by a knob or touchpad.
+        // Home. The same actions as the tiles, for cars driven by a knob or touchpad.
         if (CarHome.waitingForPhone) {
             strip.addAction(iconAction(R.drawable.ic_ms_close) { CarHome.stopWaiting() })
         } else {
             strip.addAction(iconAction(R.drawable.ic_ms_cast) { homeActions.mirror() })
             strip.addAction(iconAction(R.drawable.ic_ms_apps) { homeActions.apps() })
         }
-        val b = NavigationTemplate.Builder().setActionStrip(strip.build())
-        if (canPan) {
-            val map = ActionStrip.Builder().addAction(Action.PAN)
-            if (CarMap.hasLocationAccess(carContext)) map.addAction(iconAction(R.drawable.ic_ms_my_location) { CarMap.recenter() })
-            b.setMapActionStrip(map.build())
-        }
-        return b.build()
+        return NavigationTemplate.Builder().setActionStrip(strip.build()).build()
     }
 
     companion object {

@@ -100,21 +100,21 @@ object CarPlayer {
         else if (homeWanted) showHomeNow()
     }
 
-    // --- Home: the live map with SunnyTV's actions on top ----------------------
+    // --- Home: Mirror and app tiles ---------------------------------------------
 
     private var homeWanted = false
     private var homeDark = true
-    private var map: View? = null
+    private var home: View? = null
 
-    /** The map home is on the car screen right now. */
-    val isHome: Boolean get() = map != null
+    /** The home is on the car screen right now. */
+    val isHome: Boolean get() = home != null
 
-    /** Shows the map home whenever nothing else is on the car screen. */
+    /** Shows the home whenever nothing else is on the car screen. */
     fun showHome(dark: Boolean) = onMain {
         val changed = dark != homeDark
         homeWanted = true
         homeDark = dark
-        if (map == null || changed) { if (idle) showHomeNow() }
+        if (home == null || changed) { if (idle) showHomeNow() }
     }
 
     private val idle: Boolean get() = !appsWanted && nowPlaying == null && card == null && !mirrorWanted
@@ -122,21 +122,14 @@ object CarPlayer {
     /** Nothing left to show: back to the home, or let go of the car screen. */
     private fun goIdle() {
         if (!idle) return // Something else owns the car screen and shows itself.
-        if (homeWanted && surface != null) { if (map == null) showHomeNow() } else tearDownDisplay()
+        if (homeWanted && surface != null) { if (home == null) showHomeNow() } else tearDownDisplay()
     }
 
     private fun showHomeNow() {
         val p = presentationOnCar() ?: return
-        val ctx = p.context
-        val root = FrameLayout(ctx).apply { setBackgroundColor(Color.BLACK) }
-        // The map runs under Android Auto's own cards; the actions stay in the free area.
-        val m = CarHome.mapView(ctx, homeDark)
-        root.addView(m, FrameLayout.LayoutParams(-1, -1))
-        val o = CarHome.overlayView(ctx, homeDark)
-        root.addView(o, placement())
-        content = o
-        map = m
-        p.setContentView(root)
+        val h = CarHome.homeView(p.context, homeDark)
+        home = h
+        p.setContentView(rooted(p, h, if (homeDark) Color.rgb(10, 10, 11) else Color.rgb(242, 242, 240)))
         p.show()
         edgeToEdge(p)
     }
@@ -168,8 +161,8 @@ object CarPlayer {
     }
 
     /** A black full-surface root with [view] placed in the free area. */
-    private fun rooted(p: Presentation, view: View): FrameLayout {
-        val root = FrameLayout(p.context).apply { setBackgroundColor(Color.BLACK) }
+    private fun rooted(p: Presentation, view: View, ground: Int = Color.BLACK): FrameLayout {
+        val root = FrameLayout(p.context).apply { setBackgroundColor(ground) }
         root.addView(view, placement())
         content = view
         return root
@@ -515,13 +508,8 @@ object CarPlayer {
         down.recycle(); up.recycle()
     }
 
-    /** Drags pan the map on the home, or scroll a web page. */
-    fun scroll(dx: Float, dy: Float) = onMain {
-        if (map != null) CarMap.pan(dx, dy) else web?.scrollBy(dx.toInt(), dy.toInt())
-    }
-
-    /** Pinch zooms the map on the home. */
-    fun scale(factor: Float) = onMain { if (map != null) CarMap.scale(factor) }
+    /** Drags scroll a web page. */
+    fun scroll(dx: Float, dy: Float) = onMain { web?.scrollBy(dx.toInt(), dy.toInt()) }
 
     private fun show(uri: Uri) {
         val ctx = app ?: return
@@ -585,7 +573,7 @@ object CarPlayer {
         mirrorView = null
         settle?.cancel(); settle = null
         appView = null
-        map = null
+        home = null
         content = null
         unwatchRotation()
         web?.destroy(); web = null
